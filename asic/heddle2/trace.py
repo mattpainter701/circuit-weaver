@@ -74,8 +74,11 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path)
     parser.add_argument("--model", type=Path, default=packer.MODEL)
     parser.add_argument("--random", type=int, metavar="SEED", help="use a small untrained model instead")
+    parser.add_argument("--large", action="store_true", help="with --random: a byte-level model of 425,984 weights")
     parser.add_argument("--tokens", type=int, default=48)
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
-    chosen = random_model(args.random) if args.random is not None else packer.load(args.model)
+    large = {"vocab": 256, "context": 64, "width": 128, "heads": 4, "hidden": 256, "layers": 3}
+    chosen = (random_model(args.random, **(large if args.large else {})) if args.random is not None
+              else packer.load(args.model))
     print(write(args.output, chosen, args.tokens))

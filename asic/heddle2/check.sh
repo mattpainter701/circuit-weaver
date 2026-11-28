@@ -22,6 +22,9 @@ run random "$here/heddle2_core.v"
 echo "trained model, RTL:"
 python3 "$here/trace.py" trained --tokens 16
 run trained "$here/heddle2_core.v"
+echo "untrained byte-level model, 425,984 weights, RTL:"
+python3 "$here/trace.py" large --random 7 --large --tokens 3
+run large "$here/heddle2_core.v"
 yosys -Q -T -q -p "read_verilog -I. $here/heddle2_core.v; synth -top heddle2_core -flatten; check -assert; tee -o stat.txt stat; write_verilog -noattr gates.v"
 grep -E 'Number of cells' stat.txt | tail -n 1
 echo "untrained model, gate netlist:"

@@ -135,6 +135,24 @@ boand-spromet. - recor
 finishes by replaying held-out text on the reference machine and requiring
 identical logits.
 
+### Training larger models
+
+The trainer takes the model size as options and uses a CUDA device when one
+is present. `--corpus FILE` trains on the raw bytes of any file with a
+256-symbol vocabulary. The result is an ordinary model file that
+`compile.py` turns into an image for the same engine.
+
+```sh
+python asic/heddle2/train.py --corpus <text-file> --width 256 --layers 4 --heads 4 \
+    --hidden 512 --context 128 --batch 128 --steps 40000 --verify-rows 2 --output big.json
+```
+
+This path has been exercised on a CPU for 150 steps only, to confirm that a
+byte-level model of 425,984 weights trains, exports and reproduces its logits
+on the reference machine. No larger model has been trained to convergence, and
+no GPU run has been made. The reference machine is plain Python, so keep
+`--verify-rows` small for big models.
+
 ## Verification
 
 `sh asic/heddle2/check.sh` needs Python 3.10 or later, Icarus Verilog and
@@ -145,6 +163,7 @@ Yosys. It does not need PyTorch.
 | `test_heddle2.py` | Images survive packing; `MATVEC` equals plain ternary arithmetic; attention weights are masked, ordered and sum to 110…129; scale factors stay within 2% of the exact ratios; a full context refuses requests and a clear restores the power-on behaviour; uninitialized activation memory never changes a result |
 | Engine RTL, untrained model of another shape | 400 tokens, 17,200 activation writes, 55 clears, 42 refused requests and 141 sampled results equal the reference machine, in order |
 | Engine RTL, trained model | 16 tokens and 4,928 activation writes equal the reference machine |
+| Engine RTL, larger untrained model | A byte-level model with 425,984 weights, 3 layers, 4 heads and a 64-token context: 3 tokens and 3,168 activation writes equal the reference machine, at 79,824 clocks per token |
 | Engine gate netlist | 120 tokens and 5,160 activation writes on the Yosys netlist |
 | Training forward pass | 1,280 held-out tokens give identical logits on the reference machine (`python asic/heddle2/train.py --verify`) |
 
@@ -168,6 +187,8 @@ runs three clocks per word.
 
 - No top level, memory blocks, host port, timing or layout. The stores are
   testbench models.
+- The engine's token input and output are 8 bits, so the vocabulary is limited
+  to 256 although the image format allows more.
 - Only 8 lanes have been simulated. The RTL is written for the parameter but
   other values are unverified.
 - The instruction set covers this transformer. Running an existing published
