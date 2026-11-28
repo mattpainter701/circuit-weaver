@@ -1,10 +1,12 @@
 """Checks that need no model download and no server: NumPy and `regex` only."""
+import collections
 import struct
 import tempfile
 import unittest
 from fractions import Fraction
 from pathlib import Path
 
+import engine
 import machine
 import numpy as np
 import reader
@@ -246,8 +248,45 @@ class Heddle3Test(unittest.TestCase):
         raw = bytearray(self.rng.integers(0, 256, 2 * 34, dtype=np.uint8).tobytes())
         struct.pack_into("<e", raw, 0, 0.01)
         struct.pack_into("<e", raw, 34, float("inf"))
-        with self.assertRaises(ValueError):
-            machine.integer_form(bytes(raw), 8, (1, 64))
+        for build in (machine.integer_form, engine.tables):
+            with self.assertRaises(ValueError):
+                build(bytes(raw), 8, (1, 64))
+
+    def test_engine_units_give_the_machine_row_sums_within_their_registers(self):
+        for kind, (name, per_block, size) in reader.TYPES.items():
+            if name in ("F32", "F16"):
+                continue
+            rows, blocks = 3, 2
+            raw = bytearray(self.rng.integers(0, 256, rows * blocks * size, dtype=np.uint8).tobytes())
+            for start in range(0, len(raw), size):
+                for at in ({"Q6_K": [208]}.get(name, [0, 2] if name in ("Q4_K", "Q5_K") else [0])):
+                    struct.pack_into("<e", raw, start + at, float(self.rng.uniform(-0.05, 0.05)))
+            p = reader.parts(bytes(raw), kind)
+            groups, per, code, scale, minimum = engine.LAYOUT[name]
+            self.assertEqual((p["value"].shape[1:], "scale" in p, "floor" in p), ((groups, per), bool(scale), minimum))
+            form = machine.integer_form(bytes(raw), kind, (rows, blocks * per_block))
+            units = engine.tables(bytes(raw), kind, (rows, blocks * per_block))
+            self.assertTrue(np.array_equal(units["D"], form["D"]), name)
+            peak = {}
+            for a in (self.rng.integers(-32767, 32768, blocks * per_block),
+                      np.full(blocks * per_block, 32767), np.sign(units["code"][0].reshape(-1) + 0.5) * 32767):
+                a = a.astype(np.int64)
+                self.assertTrue(np.array_equal(engine.sums(units, a, peak), machine.row_sums(form, a)), name)
+            for stage, bits in engine.register_bits(name).items():
+                self.assertLess(peak[stage], 2 ** (bits - 1), (name, stage))
+
+    def test_engine_repeats_the_machine_and_does_the_predicted_work(self):
+        meta, _, tensors = tiny_model(self.rng, quantized=True)
+        write_gguf(self.path, meta, tensors)
+        file = reader.File(self.path)
+        exact, units = machine.Machine(file), engine.Engine(file)
+        shape, expected = engine.describe(file), collections.Counter()
+        for position, token in enumerate([3, 1, 4, 1, 5, 9, 2, 6]):
+            self.assertTrue(np.array_equal(units.step(token).view(np.uint32), exact.step(token).view(np.uint32)))
+            expected += engine.predict(shape, position)
+            self.assertEqual(+units.work, expected, position)
+        seconds = engine.timing(expected)
+        self.assertAlmostEqual(seconds["total"], sum(v for k, v in seconds.items() if k != "total"))
 
     def test_machine_follows_the_reference_and_refuses_float_matrices(self):
         meta, _, tensors = tiny_model(self.rng, quantized=True)

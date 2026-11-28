@@ -16,7 +16,7 @@ engineering guess that needs a datasheet or a design study).
 |---|---|---|
 | Model size | up to 8 billion weights, unmodified GGUF files | product decision |
 | Formats | Q4_K_M and Q8_0 files | product decision |
-| Speed | 100 tokens/s generation at Q4_K_M | product decision |
+| Speed | 100 tokens/s generation at Q4_K_M, at a 2,048-token context | product decision; context from the engine model |
 | Host | PCIe card, llama.cpp backend, shows up in Ollama | product decision |
 | Power | slot power only, no auxiliary cable (75 W limit) | proposed here [cited limit] |
 
@@ -95,7 +95,14 @@ seconds [estimate]. Flashing a new model is a file write from the host.
 
 - One token of an 8B model is about 8 × 10⁹ multiply-accumulates of a 4- to
   8-bit weight by a 16-bit activation. At 100 tokens/s that is 8 × 10¹¹ per
-  second: for example 3,200 lanes at 250 MHz [derived].
+  second, which is 3,200 multipliers at 250 MHz on average [derived].
+- Average demand is not enough. Work is serial, so the multipliers must keep
+  pace with the memory while weights stream. The [engine
+  model](../heddle3/engine.md) puts 3,200 multipliers at 77 tokens/s on the
+  7B file and proposes 12,800 with a 128-wide float datapath: 110 tokens/s at
+  a 2,048-token context, about 100 for a full 8B file [model, upper bound].
+- Speed falls as the context fills: 44 tokens/s at 32,768 tokens in the same
+  model. Attention work grows with the context, as on a GPU.
 - Sixteen-bit activations with one scale per vector, multiplied in exact
   integers, matched Ollama at 130 of 130 positions on a 7B model [measured,
   Heddle 3]. Twelve bits also held on that test.
@@ -158,8 +165,12 @@ per weight]. The engine and software are the same across tiers.
    2026 by one account [cited]; GDDR7 contract pricing is unknown to us.
 4. Whether 12-bit activations are enough across families, which would shrink
    the datapath. Sixteen bits is confirmed at 7B on one family.
-5. Lane count for acceptable prompt-processing speed.
-6. Context cache size and layout in the 12 GB.
+5. Multiplier count for acceptable prompt-processing speed. Generation needs
+   about 12,800 [model].
+6. How weights and the context cache are spread across the six devices. The
+   cache needs 1.9 GB at 32,768 tokens for the 7B file [counted].
+7. Whether the memory can be read at close to its raw rate. An 8B file's
+   weight phase alone is 73% of a 10 ms token at 672 GB/s [derived].
 
 ## Sources
 

@@ -98,14 +98,40 @@ nothing measurable against Ollama.
 
 What this specification does not yet settle:
 
-- It defines results, not a hardware schedule. Operation order inside the
-  float steps is fixed, but which unit computes what, and when, is open.
+- It defines results, not a hardware schedule. The engine design below
+  proposes one.
 - Float steps remain. They are a small share of the work and are exactly
   defined, but a chip needs single-precision units for them, including a
   correctly rounded exponential.
 - The test for correct rounding samples inputs; it is not exhaustive.
 - Keys and values at 16 bits per number set the context memory: two bytes per
   stored value.
+
+## The engine design
+
+[`engine.md`](engine.md) arranges the machine as hardware units and sizes
+them. `engine.py` is the same design as a program: its output equals the
+machine's bit for bit on the test model and on the real 0.5B file, and it
+counts every byte read and every operation. The same counts come from a
+file's header alone, which is how the 7B and 14B files were sized. It is a
+model, not RTL.
+
+Tokens per second for Qwen2.5 Coder 7B from its first-order timing model,
+which assumes a 250 MHz clock and memory read at its raw 672 GB/s. These are
+upper bounds:
+
+| Design | Empty context | 2,048 tokens | 32,768 tokens |
+|---|---:|---:|---:|
+| 3,200 multipliers, 32 float lanes | 93 | 77 | 21 |
+| 12,800 multipliers, 128 float lanes | 122 | 110 | 44 |
+| Same, if sums did not have to run first to last | 152 | 142 | 72 |
+
+- 3,200 multipliers, the earlier estimate, is too few. Work is serial, so
+  units must be sized for their own phase, not for average demand.
+- Rule 2's first-to-last sums cost 1.6 ms of every token at 7B, a fifth of
+  the time. `engine.md` proposes 32 interleaved partial sums instead. That
+  changes result bits and has not been adopted.
+- Speed falls as the context fills, because attention work grows with it.
 
 ## The 7B check, and a second model family
 
@@ -205,9 +231,10 @@ loaded, which silently turns a GPU comparison into a CPU one.
 | `tokenizer.py` | Byte-pair tokenizer built from the vocabulary inside the file |
 | `model.py` | Float32 forward pass with a key/value cache and the integer-datapath model |
 | `machine.py` | The integer machine: the exact specification |
+| `engine.py`, `engine.md` | The engine design: units, order of work, memory layout, operation counts and a timing model |
 | `gpu.py` | The same two forward passes with matrix products on a graphics card, for models too large for memory. Needs PyTorch with CUDA |
 | `verify.py`, `budget.py`, `formats.py` | The three measurements above |
-| `test_heddle3.py` | Offline tests: every decoder against a value-by-value transcription of its definition, file round trip, the cached forward pass against an independent whole-sequence computation, and refusals |
+| `test_heddle3.py` | Offline tests: every decoder against a value-by-value transcription of its definition, file round trip, the cached forward pass against an independent whole-sequence computation, the machine's exactness, the engine against the machine, and refusals |
 
 ## Limits
 
@@ -220,8 +247,9 @@ loaded, which silently turns a GPU comparison into a CPU one.
 - The 14B file was sized, not run.
 - Chat templates, sampling, stop conditions and context shifting are the
   host's job and are not modelled.
-- No engine, memory system or driver exists for this target.
-  The Heddle 2 engine does not run these models.
+- The engine exists as a design and a counting model only. No RTL, memory
+  system or driver exists for this target. The Heddle 2 engine does not run
+  these models.
 
 ## What reaching the product target takes
 
@@ -238,8 +266,8 @@ loaded, which silently turns a GPU comparison into a CPU one.
 
 ## Next steps
 
-1. Turn the machine's rules into an engine design: units, schedule and
-   memory layout, checked against `machine.py` bit for bit.
+1. Decide the interleaved-sum change to rule 2, and if adopted re-run the
+   three comparisons with Ollama.
 2. More families, and longer comparison texts.
-3. An engine and memory-system design sized from the read-rate table.
+3. Engine RTL for one unit at a time, checked against `engine.py`.
 4. A llama.cpp backend running against a software model of the chip.
