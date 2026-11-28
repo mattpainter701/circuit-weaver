@@ -14,8 +14,11 @@ checked against this file without a tolerance.
      weighted mix of values are 64-bit integer sums.
 2. Everything else is IEEE 754 single-precision arithmetic, one operation at a
    time, in the order written in `Machine.step`: add, subtract, multiply,
-   divide, square root, and conversions. No fused multiply-add. Sums run from
-   the first element to the last.
+   divide, square root, and conversions. No fused multiply-add. A sum keeps
+   32 running totals that start at zero: value `i` is added to total
+   `i mod 32`, and the 32 totals are then added from the first to the last.
+   The totals advance side by side, so hardware need not wait on one long
+   chain of additions.
 3. `exp`, `sin`, `cos` and the one power used for the rotation table are
    correctly rounded: the true value rounded to the nearest single-precision
    number. That definition depends on no library, and for the one-argument
@@ -36,6 +39,7 @@ ACTIVATION_BITS = 16
 LIMIT = ACTIVATION_BITS - 1
 TOP = 2 ** LIMIT - 1
 SCALE_BITS = 24  # a half-precision number times 2**24 is always an integer
+SUM_LANES = 32   # running totals in a float sum
 FUNCTIONS = {"exp": (np.exp, mpmath.exp), "sin": (np.sin, mpmath.sin), "cos": (np.cos, mpmath.cos)}
 
 
@@ -66,8 +70,14 @@ def rounded_power(base, numerator, denominator):
 
 
 def total(values, axis=-1):
-    """Float32 sum from the first element to the last."""
-    return np.take(np.cumsum(values, axis=axis, dtype=F32), -1, axis=axis)
+    """Float32 sum in SUM_LANES running totals, then those totals from the first to the last."""
+    values = np.moveaxis(np.asarray(values, F32), axis, -1)
+    count = values.shape[-1]
+    rows = -(-count // SUM_LANES) + 1  # one leading row of zeros: every total starts at zero
+    padded = np.zeros(values.shape[:-1] + (rows * SUM_LANES,), F32)
+    padded[..., SUM_LANES:SUM_LANES + count] = values
+    lanes = np.cumsum(padded.reshape(values.shape[:-1] + (rows, SUM_LANES)), axis=-2, dtype=F32)[..., -1, :]
+    return np.cumsum(lanes, axis=-1, dtype=F32)[..., -1]
 
 
 def integer_form(raw, kind, shape):

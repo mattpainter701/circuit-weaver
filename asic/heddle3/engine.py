@@ -27,7 +27,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import reader  # noqa: E402
-from machine import F32, TOP, Machine, from_sum, rounded, rows_to_integers, to_integers, total  # noqa: E402
+from machine import F32, SUM_LANES, TOP, Machine, from_sum, rounded, rows_to_integers, to_integers, total  # noqa: E402
 
 # encoding -> groups per block, values per group, largest |code|, largest |group scale|, has a per-group minimum
 LAYOUT = {
@@ -45,7 +45,7 @@ DESIGN = {
     "multipliers": 12800,    # narrow multipliers, each one product per cycle; a wide product takes two
     "memory": 672e9,         # bytes per second from the DRAM: six GDDR7 devices at 28 Gbps, raw
     "float_lanes": 128,      # values per cycle through the float datapath
-    "add_latency": 2,        # cycles for one float32 addition; sets the pace of first-to-last sums
+    "add_latency": 2,        # cycles for one float32 addition; sets the pace of the running totals in a sum
 }
 
 
@@ -137,9 +137,14 @@ def integers_work(size, rows=1):
     return collections.Counter({"compare": size, "div": size + rows, "convert": size, "passes": size})
 
 
+def sum_steps(count):
+    """Additions one after another in a sum of `count` values: along a running total, then across the totals."""
+    return -(-count // SUM_LANES) + SUM_LANES - 1
+
+
 def norm_work(width):
-    return collections.Counter({"mul": 3 * width, "add": width, "div": 2, "sqrt": 1,
-                                "passes": 2 * width, "chain": width - 1})
+    return collections.Counter({"mul": 3 * width, "add": width + SUM_LANES, "div": 2, "sqrt": 1,
+                                "passes": 2 * width, "chain": sum_steps(width)})
 
 
 def describe(file):
@@ -179,8 +184,8 @@ def predict(shape, position):
     })
     # scores, exponentials, weights; the mix back to floats; the two residual additions; the gated product
     layer += collections.Counter({"convert": pairs + width, "mul": 4 * pairs + width, "compare": pairs,
-                                  "add": pairs + heads * (time - 1), "exp": pairs, "div": pairs,
-                                  "chain": time - 1, "passes": 3 * pairs + width})
+                                  "add": 2 * pairs + heads * (SUM_LANES - 1), "exp": pairs, "div": pairs,
+                                  "head_chain": heads * sum_steps(time), "passes": 3 * pairs + width})
     layer += collections.Counter({"add": 2 * width, "passes": 2 * width})
     layer += collections.Counter({"exp": hidden, "add": hidden, "div": hidden, "mul": hidden, "passes": hidden})
     for size, rows in ((width, 1), (width, heads), (narrow, shared), (narrow, shared), (pairs, heads),
@@ -210,7 +215,9 @@ def timing(work, design=DESIGN):
     out = {"weights": max(work["weight_bytes"] / design["memory"], work["narrow"] / products),
            "attention": max(work["cache_read"] / design["memory"], 2 * work["wide"] / products),
            "float": work["passes"] / (design["float_lanes"] * design["clock"]),
-           "sums": work["chain"] * design["add_latency"] / design["clock"]}
+           # A normalization is one sum. Attention has one per head; each needs SUM_LANES adders of the datapath.
+           "sums": (work["chain"] + work["head_chain"] / max(1, design["float_lanes"] // SUM_LANES))
+           * design["add_latency"] / design["clock"]}
     out["total"] = sum(out.values())
     return out
 
@@ -291,8 +298,8 @@ class Engine(Machine):
             score = count("mul", count("mul", score * key_scale.T[:, None, :]) * self.inverse_root)
             best = count("compare", score).max(axis=2, keepdims=True)
             raised = count("exp", rounded("exp", count("add", score - best)), passes=True)
-            self.work["add"] += heads * self.position   # each head's first-to-last sum
-            self.work["chain"] += self.position         # heads add side by side
+            self.work["add"] += raised.size + heads * (SUM_LANES - 1)   # each head's sum
+            self.work["head_chain"] += heads * sum_steps(self.position + 1)
             weight = count("div", raised / total(raised, axis=2)[..., None], passes=True)
             ci, cs = self._integers(count("mul", weight * value_scale.T[:, None, :]), rows=True)
             # Wide multipliers again: integer weights against remembered values.

@@ -98,10 +98,10 @@ seconds [estimate]. Flashing a new model is a file write from the host.
   second, which is 3,200 multipliers at 250 MHz on average [derived].
 - Average demand is not enough. Work is serial, so the multipliers must keep
   pace with the memory while weights stream. The [engine
-  model](../heddle3/engine.md) puts 3,200 multipliers at 77 tokens/s on the
-  7B file and proposes 12,800 with a 128-wide float datapath: 110 tokens/s at
-  a 2,048-token context, about 100 for a full 8B file [model, upper bound].
-- Speed falls as the context fills: 44 tokens/s at 32,768 tokens in the same
+  model](../heddle3/engine.md) puts 3,200 multipliers at 86 tokens/s on the
+  7B file and proposes 12,800 with a 128-wide float datapath: 138 tokens/s at
+  a 2,048-token context, about 123 for a full 8B file [model, upper bound].
+- Speed falls as the context fills: 64 tokens/s at 32,768 tokens in the same
   model. Attention work grows with the context, as on a GPU.
 - Sixteen-bit activations with one scale per vector, multiplied in exact
   integers, matched Ollama at 130 of 130 positions on a 7B model [measured,

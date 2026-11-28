@@ -321,7 +321,22 @@ class Heddle3Test(unittest.TestCase):
                     for neighbour in (np.nextafter(y, F32(np.inf)), np.nextafter(y, F32(-np.inf))):
                         self.assertLessEqual(error, abs(exact - mpmath.mpf(float(neighbour))), (name, x))
         self.assertEqual(machine.rounded_power(F32(4.0), 1, 2), F32(2.0))
-        self.assertEqual(machine.total(np.array([1e8, 1.0, -1e8], F32)), F32(0.0))  # first to last, not rearranged
+        # A sum keeps 32 running totals, then adds those first to last. Nothing else is rearranged.
+        self.assertEqual(machine.total(np.array([1e8, 1.0, -1e8], F32)), F32(0.0))
+        spread = np.zeros(64, F32)
+        spread[0], spread[1], spread[32] = 1e8, 1.0, -1e8
+        self.assertEqual(machine.total(spread), F32(1.0))  # 1e8 and -1e8 share a total and cancel first
+        for count in (1, 31, 32, 33, 200):
+            values = self.rng.normal(0, 1e3, (3, count)).astype(F32)
+            lanes = [[F32(0)] * 32 for _ in range(3)]
+            for row in range(3):
+                for index in range(count):
+                    lanes[row][index % 32] = lanes[row][index % 32] + values[row, index]
+            for row in range(3):
+                slow = lanes[row][0]
+                for lane in lanes[row][1:]:
+                    slow = slow + lane
+                self.assertEqual(machine.total(values, axis=1)[row].view(np.uint32), slow.view(np.uint32), count)
 
     def test_unlisted_architecture_is_refused(self):
         meta, _, tensors = tiny_model(self.rng, arch="mystery")

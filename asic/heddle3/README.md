@@ -73,8 +73,9 @@ tolerance. Its rules:
    keys and values are remembered in that form, and scores and the weighted
    mix are integer sums. These sums do not depend on the order of addition.
 2. **Everything else is single-precision IEEE arithmetic in a written order**:
-   add, subtract, multiply, divide, square root and conversions, with sums
-   running first element to last.
+   add, subtract, multiply, divide, square root and conversions. A sum keeps
+   32 running totals: value `i` joins total `i mod 32`, and the totals are
+   then added first to last.
 3. **`exp`, `sin`, `cos` and one power are correctly rounded**: the true value
    rounded to the nearest single-precision number. That depends on no library,
    and a hardware unit for a one-argument function can be tested on every
@@ -92,6 +93,9 @@ A matrix stored as floating point is refused.
 | Qwen2.5 0.5B, Q4_K_M, vs Ollama | Same top choice at 128 of 131 positions, mean gap 0.0150 (float reference: 128, 0.0149) |
 | Llama 3.2 1B, Q4_K_M, vs Ollama | 142 of 144, mean gap 0.0119 (float reference: 142, 0.0117) |
 | Qwen2.5 Coder 7B, Q4_K_M, vs Ollama | 130 of 130, mean gap 0.0065 (float reference: 130, 0.0065) |
+
+The three Ollama rows were re-run after rule 2 changed to 32 running totals.
+Top choices and mean gaps came out the same to the digits shown.
 
 Making the whole computation exact, including 16-bit keys and values, cost
 nothing measurable against Ollama.
@@ -122,15 +126,14 @@ upper bounds:
 
 | Design | Empty context | 2,048 tokens | 32,768 tokens |
 |---|---:|---:|---:|
-| 3,200 multipliers, 32 float lanes | 93 | 77 | 21 |
-| 12,800 multipliers, 128 float lanes | 122 | 110 | 44 |
-| Same, if sums did not have to run first to last | 152 | 142 | 72 |
+| 3,200 multipliers, 32 float lanes | 106 | 86 | 22 |
+| 12,800 multipliers, 128 float lanes | 149 | 138 | 64 |
 
 - 3,200 multipliers, the earlier estimate, is too few. Work is serial, so
   units must be sized for their own phase, not for average demand.
-- Rule 2's first-to-last sums cost 1.6 ms of every token at 7B, a fifth of
-  the time. `engine.md` proposes 32 interleaved partial sums instead. That
-  changes result bits and has not been adopted.
+- The model changed the specification. Sums first ran from the first element
+  to the last, which cost 1.6 ms of every token at 7B, a fifth of the time.
+  Rule 2 now keeps 32 running totals, which costs 0.1 ms.
 - Speed falls as the context fills, because attention work grows with it.
 
 ## The 7B check, and a second model family
@@ -266,8 +269,6 @@ loaded, which silently turns a GPU comparison into a CPU one.
 
 ## Next steps
 
-1. Decide the interleaved-sum change to rule 2, and if adopted re-run the
-   three comparisons with Ollama.
-2. More families, and longer comparison texts.
-3. Engine RTL for one unit at a time, checked against `engine.py`.
-4. A llama.cpp backend running against a software model of the chip.
+1. More families, and longer comparison texts.
+2. Engine RTL for one unit at a time, checked against `engine.py`.
+3. A llama.cpp backend running against a software model of the chip.

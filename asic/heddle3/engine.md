@@ -112,7 +112,7 @@ products.
 
 The timing model adds four phases per token: weight streaming (the slower of
 memory and multipliers), attention (the slower of context reads and
-multipliers), the float datapath, and first-to-last sums. It assumes a
+multipliers), the float datapath, and the running totals of float sums. It assumes a
 250 MHz clock, memory read at its full raw rate of 672 GB/s whenever weights
 are streaming, and float addition in two cycles [assumed]. It leaves out
 pipeline start-up, control, and memory protocol overhead. Treat its speeds as
@@ -122,52 +122,42 @@ Tokens per second, Qwen2.5 Coder 7B (7.07 billion weights), Q4_K_M [model]:
 
 | Design | Empty context | 2,048 | 8,192 | 32,768 |
 |---|---:|---:|---:|---:|
-| 3,200 multipliers, 32 float lanes | 93 | 77 | 50 | 21 |
-| 6,400 multipliers, 64 float lanes | 121 | 104 | 73 | 33 |
-| **12,800 multipliers, 128 float lanes** | **122** | **110** | **84** | **44** |
-| Same, memory at 768 GB/s | 135 | 120 | 90 | 45 |
-| Same at 672 GB/s, if sums did not have to run first to last | 152 | 142 | 119 | 72 |
+| 3,200 multipliers, 32 float lanes | 106 | 86 | 55 | 22 |
+| 6,400 multipliers, 64 float lanes | 147 | 126 | 89 | 41 |
+| **12,800 multipliers, 128 float lanes** | **149** | **138** | **112** | **64** |
+| Same, memory at 768 GB/s | 170 | 155 | 123 | 68 |
 
 Where one token's time goes in the proposed design [model]:
 
 | Tokens remembered | Weights | Attention | Float | Sums | Total |
 |---:|---:|---:|---:|---:|---:|
-| 1 | 6.50 ms | 0.00 | 0.07 | 1.63 | 8.21 ms |
-| 2,048 | 6.50 ms | 0.26 | 0.27 | 2.09 | 9.12 ms |
-| 32,768 | 6.50 ms | 4.11 | 3.28 | 8.97 | 22.87 ms |
+| 1 | 6.50 ms | 0.00 | 0.07 | 0.12 | 6.69 ms |
+| 2,048 | 6.50 ms | 0.26 | 0.27 | 0.21 | 7.25 ms |
+| 32,768 | 6.50 ms | 4.11 | 3.28 | 1.72 | 15.62 ms |
 
 ## Findings
 
 1. **3,200 multipliers is not enough.** The card architecture derived that
    figure from average demand. Work is serial, and the multipliers sit idle
    while anything else runs, so at 3,200 they, not the memory, set the weight
-   phase: 77 tokens/s at 2,048 tokens. From 6,400 up, memory sets it.
-2. **The rule that sums run first to last costs 1.6 ms per token before any
-   context exists.** Each addition waits for the one before. Fifty-seven
-   normalizations of 3,584 values each take 1.63 ms at two cycles per addition,
-   and the attention sums add more as the context grows. That is 20 to 39% of
-   the token time in the proposed design. It is a consequence of rule 2 in
-   `machine.py`, not of the model.
-3. **The 100 tokens/s target holds only at short contexts.** An 8-billion-weight
-   file scales the weight phase to about 7.4 ms, giving roughly 100 tokens/s
-   at 2,048 tokens with no margin, and about 127 if finding 2 is fixed
-   [model, scaled from the 7B file]. Speed falls as the context fills, as it
-   does on a GPU.
+   phase: 86 tokens/s at 2,048 tokens. From 6,400 up, memory sets it.
+2. **How float sums are ordered matters.** The specification first required
+   sums to run from the first element to the last. Each addition then waits
+   for the one before, and 57 normalizations of 3,584 values took 1.63 ms of
+   every token, a fifth of the time. Rule 2 of `machine.py` now keeps 32
+   running totals that advance side by side. That cut the sums to 0.12 ms and
+   raised the proposed design from 110 to 138 tokens/s at 2,048 tokens. The
+   comparison with Ollama was re-run after the change; see the
+   [README](README.md).
+3. **The 100 tokens/s target is met at short contexts and lost at long ones.**
+   An 8-billion-weight file scales the weight phase to about 7.4 ms, giving
+   roughly 123 tokens/s at 2,048 tokens [model, scaled from the 7B file].
+   Speed falls as the context fills, as it does on a GPU: 64 tokens/s at
+   32,768 tokens for the 7B file.
 4. **The memory has to be read at close to its raw rate.** The weight phase
    alone is 73% of a 10 ms token for an 8B file. The RTX 5070 reached 78%
-   overall on the same memory. There is little room for protocol overhead at
-   28 Gbps.
-
-## Proposed change to the specification
-
-Replace "sums run from the first element to the last" with a fixed number of
-interleaved partial sums: value `i` goes to running total `i mod 32`, and the
-32 totals are then added first to last. The result is still exactly defined
-and independent of the hardware schedule, and the 32 totals advance side by
-side. In the model this removes nearly all of the sums column.
-
-It changes result bits, so the three comparisons with Ollama must be re-run
-before it is adopted. It has not been made.
+   overall on the same memory. Protocol overhead at 28 Gbps eats directly
+   into the margin above.
 
 ## Limits
 

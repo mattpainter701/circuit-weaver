@@ -67,12 +67,11 @@ do without outside money.
 
 ## Immediate next actions
 
-1. Decide the change to how sums are ordered that the [engine
-   design](../heddle3/engine.md) proposes. It is worth about a fifth of the
-   token time and changes result bits.
-2. Start stage 2: a llama.cpp backend against the software model.
-3. Add model families beyond `qwen2` and `llama`.
-4. Collect datasheet power for GDDR7 devices to replace the power estimate.
+1. Start stage 2: a llama.cpp backend against the software model.
+2. Add model families beyond `qwen2` and `llama`.
+3. Collect datasheet power for GDDR7 devices to replace the power estimate.
+4. Engine RTL, one unit at a time, checked against the [engine
+   model](../heddle3/engine.md).
 
 Done so far: the integer machine, the `llama` family, the 7B comparison with
 Ollama on the RTX 5070, and the engine design.
