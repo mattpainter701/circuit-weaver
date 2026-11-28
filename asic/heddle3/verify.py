@@ -18,6 +18,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import reader  # noqa: E402
+from machine import Machine  # noqa: E402
 from model import Reference, log_softmax  # noqa: E402
 from tokenizer import Tokenizer  # noqa: E402
 
@@ -81,14 +82,14 @@ def noise_floor(host, name, count, top):
             "worst": worst}
 
 
-def compare(host, name, count, top, bits, cpu=False, block=None):
+def compare(host, name, count, top, bits, cpu=False, block=None, integer=False):
     path = model_file(host, name)
     file = reader.File(path)
     tokenizer = Tokenizer(file.metadata)
     by_bytes = {}
     for number in range(len(tokenizer.tokens)):
         by_bytes.setdefault(tokenizer.token_bytes(number), number)
-    model = Reference(file, bits, activation_block=block)
+    model = Machine(file) if integer else Reference(file, bits, activation_block=block)
     totals = {"positions": 0, "same_choice": 0, "prompt_count_ok": 0, "prompts": 0, "worst": 0.0,
               "sum": 0.0, "alternatives": 0, "worst_alternative": 0.0, "seconds": 0.0, "tokens_run": 0,
               "worst_margin_when_different": 0.0}
@@ -126,6 +127,7 @@ def compare(host, name, count, top, bits, cpu=False, block=None):
     totals["mean"] = totals.pop("sum") / max(totals["positions"], 1)
     totals["file"], totals["model"], totals["activation_bits"] = path.name[:19], name, bits
     totals["activation_block"] = block
+    totals["implementation"] = "integer machine" if integer else "float reference"
     totals["ollama_on"] = "cpu" if cpu else "gpu"
     return totals
 
@@ -138,6 +140,7 @@ def main():
     parser.add_argument("--top", type=int, default=10, help="alternatives compared at each position")
     parser.add_argument("--activation-bits", type=int, help="model an integer datapath of this width")
     parser.add_argument("--activation-block", type=int, help="values sharing one scale (default: the whole vector)")
+    parser.add_argument("--machine", action="store_true", help="run the integer machine instead of the reference")
     parser.add_argument("--cpu", action="store_true", help="have Ollama compute on the processor only")
     parser.add_argument("--noise-floor", action="store_true",
                         help="compare Ollama's processor and graphics-card runs with each other instead")
@@ -147,7 +150,7 @@ def main():
         print(json.dumps(noise_floor(args.host, args.model, args.tokens, args.top), indent=1))
         return
     result = compare(args.host, args.model, args.tokens, args.top, args.activation_bits, args.cpu,
-                     args.activation_block)
+                     args.activation_block, args.machine)
     print(json.dumps(result, indent=1))
     if args.json:
         args.json.write_text(json.dumps(result, indent=1) + "\n")

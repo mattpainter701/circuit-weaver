@@ -40,42 +40,44 @@ def _scales_k4(packed):
     low[:, :4] = packed[:, 4:8] & 63
     scale[:, 4:] = (packed[:, 8:12] & 0x0F) | ((packed[:, 0:4] >> 6) << 4)
     low[:, 4:] = (packed[:, 8:12] >> 4) | ((packed[:, 4:8] >> 6) << 4)
-    return scale.astype(F32), low.astype(F32)
+    return scale, low
 
 
-def dequantize(raw, kind):
-    """Decode the bytes of one tensor to float32 values, in file order.
+def parts(raw, kind):
+    """The stored integers and scales of a quantized tensor, before any arithmetic.
 
-    Each step is a float32 operation in the order llama.cpp performs it, so the
-    values equal that program's own decoding.
+    Returns a dict: `value` (blocks, groups, values per group) of small integers,
+    `step` (blocks, 1) half-precision block scale, and for some encodings `scale`
+    (blocks, groups) integer group scales, `floor` (blocks, 1) and `low`
+    (blocks, groups) for a per-group minimum. A weight equals
+    step * scale * value - floor * low.
     """
     raw = np.frombuffer(raw, np.uint8) if not isinstance(raw, np.ndarray) else raw
     name, _, size = TYPES[kind]
-    if name == "F32":
-        return np.ascontiguousarray(raw).view("<f4").astype(F32)
-    if name == "F16":
-        return np.ascontiguousarray(raw).view("<f2").astype(F32)
     block = raw.reshape(-1, size)
     count = len(block)
     if name == "Q8_0":  # one scale, then 32 signed bytes
-        return (_half(block[:, 0:2]) * np.ascontiguousarray(block[:, 2:]).view(np.int8).astype(F32)).reshape(-1)
+        value = np.ascontiguousarray(block[:, 2:]).view(np.int8).astype(np.int16)
+        return {"step": _half(block[:, 0:2]), "value": value.reshape(count, 1, 32)}
     if name in ("Q4_0", "Q5_0"):  # one scale, then 32 unsigned values centred on zero
         nibbles = block[:, size - 16:]
         value = np.concatenate([nibbles & 0x0F, nibbles >> 4], axis=1).astype(np.int16)
         if name == "Q5_0":  # 32 extra top bits, one per value
             bitmap = np.ascontiguousarray(block[:, 2:6]).view("<u4")
             value |= ((bitmap >> np.arange(32, dtype=np.uint32)) & 1).astype(np.int16) << 4
-        return (_half(block[:, 0:2]) * (value - (8 if name == "Q4_0" else 16)).astype(F32)).reshape(-1)
+        return {"step": _half(block[:, 0:2]), "value": (value - (8 if name == "Q4_0" else 16)).reshape(count, 1, 32)}
     if name == "Q6_K":  # 16 groups of 16 six-bit values, one signed 8-bit scale per group
         low = block[:, 0:128].reshape(count, 2, 2, 32)
         high = block[:, 128:192].reshape(count, 2, 1, 32)
-        parts = [(low[:, :, 0] & 0x0F) | ((high[:, :, 0] & 3) << 4),
-                 (low[:, :, 1] & 0x0F) | (((high[:, :, 0] >> 2) & 3) << 4),
-                 (low[:, :, 0] >> 4) | (((high[:, :, 0] >> 4) & 3) << 4),
-                 (low[:, :, 1] >> 4) | (((high[:, :, 0] >> 6) & 3) << 4)]
-        value = (np.stack(parts, axis=2).astype(np.int16) - 32).reshape(count, 16, 16).astype(F32)
-        scale = np.ascontiguousarray(block[:, 192:208]).view(np.int8).astype(F32)
-        return ((_half(block[:, 208:210]) * scale)[:, :, None] * value).reshape(-1)
+        pieces = [(low[:, :, 0] & 0x0F) | ((high[:, :, 0] & 3) << 4),
+                  (low[:, :, 1] & 0x0F) | (((high[:, :, 0] >> 2) & 3) << 4),
+                  (low[:, :, 0] >> 4) | (((high[:, :, 0] >> 4) & 3) << 4),
+                  (low[:, :, 1] >> 4) | (((high[:, :, 0] >> 6) & 3) << 4)]
+        value = (np.stack(pieces, axis=2).astype(np.int16) - 32).reshape(count, 16, 16)
+        scale = np.ascontiguousarray(block[:, 192:208]).view(np.int8).astype(np.int16)
+        return {"step": _half(block[:, 208:210]), "scale": scale, "value": value}
+    if name not in ("Q4_K", "Q5_K"):
+        raise ValueError(f"{name} tensors hold no integer codes")
     # Q4_K and Q5_K: 8 groups of 32 values, each with a 6-bit scale and a 6-bit minimum
     scale, low = _scales_k4(block[:, 4:16])
     start = 16 if name == "Q4_K" else 48
@@ -85,10 +87,30 @@ def dequantize(raw, kind):
         bitmap = block[:, 16:48].reshape(count, 1, 1, 32)
         shifts = np.arange(8, dtype=np.uint8).reshape(1, 4, 2, 1)
         value = value | (((bitmap >> shifts) & 1) << 4)
-    value = value.reshape(count, 8, 32).astype(F32)
-    step = (_half(block[:, 0:2]) * scale)[:, :, None]
-    floor = (_half(block[:, 2:4]) * low)[:, :, None]
-    return (step * value - floor).reshape(-1)
+    return {"step": _half(block[:, 0:2]), "floor": _half(block[:, 2:4]), "scale": scale.astype(np.int16),
+            "low": low.astype(np.int16), "value": value.reshape(count, 8, 32).astype(np.int16)}
+
+
+def dequantize(raw, kind):
+    """Decode the bytes of one tensor to float32 values, in file order.
+
+    Each step is a float32 operation in the order llama.cpp performs it, so the
+    values equal that program's own decoding.
+    """
+    raw = np.frombuffer(raw, np.uint8) if not isinstance(raw, np.ndarray) else raw
+    name = TYPES[kind][0]
+    if name == "F32":
+        return np.ascontiguousarray(raw).view("<f4").astype(F32)
+    if name == "F16":
+        return np.ascontiguousarray(raw).view("<f2").astype(F32)
+    p = parts(raw, kind)
+    value = p["value"].astype(F32)
+    if "scale" not in p:
+        return (p["step"][:, :, None] * value).reshape(-1)
+    out = (p["step"] * p["scale"].astype(F32))[:, :, None] * value
+    if "floor" in p:
+        out = out - (p["floor"] * p["low"].astype(F32))[:, :, None]
+    return out.reshape(-1)
 
 
 class File:

@@ -1,10 +1,12 @@
 """Checks that need no model download and no server: NumPy and `regex` only."""
 import struct
+from fractions import Fraction
 import tempfile
 import unittest
 from pathlib import Path
 
 import numpy as np
+import machine
 import reader
 from model import Reference
 from tokenizer import Tokenizer
@@ -48,8 +50,8 @@ def write_gguf(path, metadata, tensors):
     Path(path).write_bytes(out + b"".join(blobs))
 
 
-def half(data, at):
-    return F32(struct.unpack_from("<e", data, at)[0])
+def half(data, at, num=F32):
+    return num(struct.unpack_from("<e", data, at)[0])
 
 
 def scales_k4(q, j):
@@ -58,33 +60,36 @@ def scales_k4(q, j):
     return (q[j + 4] & 0xF) | ((q[j - 4] >> 6) << 4), (q[j + 4] >> 4) | ((q[j] >> 6) << 4)
 
 
-def slow_decode(name, b):
-    """One block decoded value by value, following the published C definitions."""
-    y = [F32(0)] * (32 if name in ("Q4_0", "Q5_0", "Q8_0") else 256)
+def slow_decode(name, b, num=F32):
+    """One block decoded value by value, following the published C definitions.
+
+    With `num=Fraction` the arithmetic is exact instead of float32.
+    """
+    y = [num(0)] * (32 if name in ("Q4_0", "Q5_0", "Q8_0") else 256)
     if name == "Q8_0":
-        d = half(b, 0)
-        return [d * F32(struct.unpack_from("<b", b, 2 + j)[0]) for j in range(32)]
+        d = half(b, 0, num)
+        return [d * num(struct.unpack_from("<b", b, 2 + j)[0]) for j in range(32)]
     if name in ("Q4_0", "Q5_0"):
-        d, qs = half(b, 0), b[-16:]
+        d, qs = half(b, 0, num), b[-16:]
         high = struct.unpack_from("<I", b, 2)[0] if name == "Q5_0" else 0
         centre = 16 if name == "Q5_0" else 8
         for j in range(16):
-            y[j] = d * F32(((qs[j] & 0xF) | (((high >> j) << 4) & 0x10)) - centre)
-            y[j + 16] = d * F32(((qs[j] >> 4) | ((high >> (j + 12)) & 0x10)) - centre)
+            y[j] = d * num(((qs[j] & 0xF) | (((high >> j) << 4) & 0x10)) - centre)
+            y[j + 16] = d * num(((qs[j] >> 4) | ((high >> (j + 12)) & 0x10)) - centre)
         return y
     if name == "Q6_K":
-        ql, qh, d = b[0:128], b[128:192], half(b, 208)
+        ql, qh, d = b[0:128], b[128:192], half(b, 208, num)
         sc = struct.unpack_from("<16b", b, 192)
         for part in range(2):
             for n in range(32):
                 h, g, base = qh[32 * part + n], n // 16 + 8 * part, 128 * part + n
                 a, c = ql[64 * part + n], ql[64 * part + n + 32]
-                y[base] = d * F32(sc[g]) * F32(((a & 0xF) | ((h & 3) << 4)) - 32)
-                y[base + 32] = d * F32(sc[g + 2]) * F32(((c & 0xF) | (((h >> 2) & 3) << 4)) - 32)
-                y[base + 64] = d * F32(sc[g + 4]) * F32(((a >> 4) | (((h >> 4) & 3) << 4)) - 32)
-                y[base + 96] = d * F32(sc[g + 6]) * F32(((c >> 4) | (((h >> 6) & 3) << 4)) - 32)
+                y[base] = d * num(sc[g]) * num(((a & 0xF) | ((h & 3) << 4)) - 32)
+                y[base + 32] = d * num(sc[g + 2]) * num(((c & 0xF) | (((h >> 2) & 3) << 4)) - 32)
+                y[base + 64] = d * num(sc[g + 4]) * num(((a >> 4) | (((h >> 4) & 3) << 4)) - 32)
+                y[base + 96] = d * num(sc[g + 6]) * num(((c >> 4) | (((h >> 6) & 3) << 4)) - 32)
         return y
-    d, low, packed = half(b, 0), half(b, 2), b[4:16]
+    d, low, packed = half(b, 0, num), half(b, 2, num), b[4:16]
     bitmap, qs = (b[16:48], b[48:176]) if name == "Q5_K" else (bytes(32), b[16:144])
     for pair in range(4):
         for which in range(2):
@@ -92,13 +97,16 @@ def slow_decode(name, b):
             for n in range(32):
                 value = (qs[32 * pair + n] >> (4 * which)) & 0xF
                 value += 16 * ((bitmap[n] >> (2 * pair + which)) & 1)
-                y[64 * pair + 32 * which + n] = d * F32(scale) * F32(value) - low * F32(floor)
+                y[64 * pair + 32 * which + n] = d * num(scale) * num(value) - low * num(floor)
     return y
 
 
-def tiny_model(rng, arch="qwen2", kind=0):
-    """Metadata and float tensors of a two-layer model small enough to check by hand."""
-    width, heads, kv, hidden, vocab = 16, 4, 2, 24, 12
+def tiny_model(rng, arch="qwen2", quantized=False):
+    """Metadata and tensors of a two-layer model small enough to check by hand.
+
+    With `quantized`, every matrix is stored as Q8_0 blocks instead of float32.
+    """
+    width, heads, kv, hidden, vocab = (32, 4, 2, 64, 12) if quantized else (16, 4, 2, 24, 12)
     narrow = width * kv // heads  # width of the shared key and value projections
     meta = {"general.architecture": arch, f"{arch}.block_count": 2, f"{arch}.embedding_length": width,
             f"{arch}.attention.head_count": heads, f"{arch}.attention.head_count_kv": kv,
@@ -113,7 +121,15 @@ def tiny_model(rng, arch="qwen2", kind=0):
                        f"blk.{n}.attn_output.weight": (width, width), f"blk.{n}.ffn_gate.weight": (hidden, width),
                        f"blk.{n}.ffn_up.weight": (hidden, width), f"blk.{n}.ffn_down.weight": (width, hidden)})
     values = {name: rng.normal(0, 0.4, shape).astype(F32) for name, shape in shapes.items()}
-    return meta, values, {name: (kind, value.shape, value.tobytes()) for name, value in values.items()}
+    tensors = {name: (0, value.shape, value.tobytes()) for name, value in values.items()}
+    if quantized:
+        for name, shape in shapes.items():
+            if len(shape) == 2:
+                blocks = rng.integers(0, 256, (shape[0] * shape[1] // 32, 34), dtype=np.uint8)
+                blocks[:, 0:2] = np.frombuffer(rng.uniform(0.002, 0.006, len(blocks)).astype("<f2").tobytes(),
+                                               np.uint8).reshape(-1, 2)
+                tensors[name] = (8, shape, blocks.tobytes())
+    return meta, values, tensors
 
 
 def plain_forward(meta, w, tokens):
@@ -205,6 +221,40 @@ class Heddle3Test(unittest.TestCase):
         self.assertTrue(0 < shift < 1e-2, shift)
         coarse = Reference(reader.File(self.path), activation_bits=4, cache_half=False)
         self.assertGreater(np.abs(np.stack([coarse.step(token) for token in tokens]) - got).max(), shift)
+
+    def test_integer_row_sums_are_exact(self):
+        for kind, (name, per_block, size) in reader.TYPES.items():
+            if name in ("F32", "F16"):
+                continue
+            rows, blocks = 3, 2
+            raw = bytearray(self.rng.integers(0, 256, rows * blocks * size, dtype=np.uint8).tobytes())
+            for start in range(0, len(raw), size):
+                for at in ({"Q6_K": [208]}.get(name, [0, 2] if name in ("Q4_K", "Q5_K") else [0])):
+                    struct.pack_into("<e", raw, start + at, float(self.rng.uniform(-0.05, 0.05)))
+            form = machine.integer_form(bytes(raw), kind, (rows, blocks * per_block))
+            a = self.rng.integers(-32767, 32768, blocks * per_block)
+            got = machine.row_sums(form, a)
+            for row in range(rows):
+                exact = Fraction(0)
+                for block in range(blocks):
+                    at = (row * blocks + block) * size
+                    weights = slow_decode(name, bytes(raw[at:at + size]), Fraction)
+                    exact += sum(w * int(v) for w, v in zip(weights, a[block * per_block:(block + 1) * per_block]))
+                self.assertEqual(Fraction(int(got[row]), 2 ** 24), exact, name)
+
+    def test_machine_follows_the_reference_and_refuses_float_matrices(self):
+        meta, _, tensors = tiny_model(self.rng, quantized=True)
+        write_gguf(self.path, meta, tensors)
+        tokens = [3, 1, 4, 1, 5, 9, 2, 6]
+        exact = machine.Machine(reader.File(self.path))
+        rounded = Reference(reader.File(self.path), activation_bits=16)
+        gap = max(np.abs(exact.step(token) - rounded.step(token)).max() for token in tokens)
+        self.assertLess(gap, 1e-3)
+        meta, _, tensors = tiny_model(self.rng)
+        other = Path(self.dir.name) / "float.gguf"
+        write_gguf(other, meta, tensors)
+        with self.assertRaises(ValueError):
+            machine.Machine(reader.File(other))
 
     def test_unlisted_architecture_is_refused(self):
         meta, _, tensors = tiny_model(self.rng, arch="mystery")

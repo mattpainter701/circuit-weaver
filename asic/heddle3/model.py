@@ -43,19 +43,22 @@ class Reference:
             def get(name, at=number):
                 return file.tensor(f"blk.{at}.{name}")
 
+            def mat(name, at=number):
+                return self._matrix(file, f"blk.{at}.{name}")
+
             def bias(name, at=number):
                 return get(name) if f"blk.{at}.{name}" in file.tensors else F32(0)
 
             self.blocks.append({
                 "attn_norm": get("attn_norm.weight"), "ffn_norm": get("ffn_norm.weight"),
-                "q": get("attn_q.weight"), "k": get("attn_k.weight"), "v": get("attn_v.weight"),
+                "q": mat("attn_q.weight"), "k": mat("attn_k.weight"), "v": mat("attn_v.weight"),
                 "qb": bias("attn_q.bias"), "kb": bias("attn_k.bias"), "vb": bias("attn_v.bias"),
-                "o": get("attn_output.weight"), "ob": bias("attn_output.bias"),
-                "gate": get("ffn_gate.weight"), "up": get("ffn_up.weight"), "down": get("ffn_down.weight"),
+                "o": mat("attn_output.weight"), "ob": bias("attn_output.bias"),
+                "gate": mat("ffn_gate.weight"), "up": mat("ffn_up.weight"), "down": mat("ffn_down.weight"),
             })
         self.out_norm = file.tensor("output_norm.weight")
         # A file without a separate output matrix reuses the embedding table for it.
-        self.out = file.tensor("output.weight") if "output.weight" in file.tensors else self.embed
+        self.out = self._matrix(file, "output.weight" if "output.weight" in file.tensors else "token_embd.weight")
         # Rotation angles, built by repeated float32 multiplication as llama.cpp builds them.
         base = F32(meta.get(f"{arch}.rope.freq_base", 10000.0))
         ratio = F32(np.power(base, F32(-2.0) / F32(self.head_dim), dtype=F32))
@@ -69,6 +72,14 @@ class Reference:
         self.position = 0
         shape = (self.layers, 0, self.kv_heads, self.head_dim)
         self.keys, self.values = np.zeros(shape, F32), np.zeros(shape, F32)
+
+    def _matrix(self, file, name):
+        """Load a weight matrix in the form `_times` uses."""
+        return file.tensor(name)
+
+    def _times(self, matrix, x):
+        """A weight matrix times a vector."""
+        return matrix @ self._quantize(x)
 
     def _quantize(self, x):
         """Round a vector to `activation_bits` signed integers, one scale per block of values."""
@@ -95,10 +106,10 @@ class Reference:
         group = self.heads // self.kv_heads
         keys, values = [], []
         for number, w in enumerate(self.blocks):
-            h = self._quantize(rms_norm(x, w["attn_norm"], self.eps))
-            q = self._rotate((w["q"] @ h + w["qb"]).reshape(self.heads, self.head_dim))
-            k = self._rotate((w["k"] @ h + w["kb"]).reshape(self.kv_heads, self.head_dim))
-            v = (w["v"] @ h + w["vb"]).reshape(self.kv_heads, self.head_dim)
+            h = rms_norm(x, w["attn_norm"], self.eps)
+            q = self._rotate((self._times(w["q"], h) + w["qb"]).reshape(self.heads, self.head_dim))
+            k = self._rotate((self._times(w["k"], h) + w["kb"]).reshape(self.kv_heads, self.head_dim))
+            v = (self._times(w["v"], h) + w["vb"]).reshape(self.kv_heads, self.head_dim)
             k, v = k.astype(self.cache_type).astype(F32), v.astype(self.cache_type).astype(F32)
             keys.append(k)
             values.append(v)
@@ -109,15 +120,15 @@ class Reference:
             score = np.exp(score - score.max(axis=2, keepdims=True))
             weight = score / score.sum(axis=2, keepdims=True)
             mixed = np.einsum("kgt,tkd->kgd", weight, all_v).reshape(self.width).astype(F32)
-            x = x + w["o"] @ self._quantize(mixed) + w["ob"]
-            h = self._quantize(rms_norm(x, w["ffn_norm"], self.eps))
-            gate = w["gate"] @ h
-            hidden = gate / (F32(1) + np.exp(-gate)) * (w["up"] @ h)   # SiLU(gate) * up
-            x = x + w["down"] @ self._quantize(hidden.astype(F32))
+            x = x + self._times(w["o"], mixed) + w["ob"]
+            h = rms_norm(x, w["ffn_norm"], self.eps)
+            gate = self._times(w["gate"], h)
+            hidden = gate / (F32(1) + np.exp(-gate)) * self._times(w["up"], h)   # SiLU(gate) * up
+            x = x + self._times(w["down"], hidden.astype(F32))
         self.keys = np.concatenate([self.keys, np.stack(keys)[:, None]], axis=1)
         self.values = np.concatenate([self.values, np.stack(values)[:, None]], axis=1)
         self.position += 1
-        return self.out @ self._quantize(rms_norm(x, self.out_norm, self.eps))
+        return self._times(self.out, rms_norm(x, self.out_norm, self.eps))
 
 
 def log_softmax(logits):

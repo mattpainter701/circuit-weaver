@@ -58,8 +58,35 @@ What this shows, and what it does not:
 
 A chip therefore cannot be accepted by comparing it with llama.cpp bit for
 bit. Its exact contract has to be an integer machine of our own, held to the
-float reference within a stated tolerance. That machine is the next piece of
-work.
+float reference within a stated tolerance. That machine has been started below.
+
+## The integer machine, stage 1
+
+`machine.py` replaces every weight-matrix product with integer arithmetic on
+the numbers stored in the file. These products are where a chip spends its
+time and all of its weight-memory traffic.
+
+- The input vector becomes 16-bit integers with one scale.
+- Each block is a sum of small stored integers times those inputs.
+- A row is a 64-bit sum of block sums times the file's block scales, which are
+  whole numbers once multiplied by 2²⁴.
+
+The row sum is exact: no rounding, and no dependence on the order of addition.
+Hardware can be checked against it bit for bit.
+
+| Check | Result |
+|---|---|
+| Row sums against exact rational arithmetic | Equal for all six quantized encodings, in the offline tests |
+| Machine vs Ollama on the GPU, Q4_K_M | Same top choice at 128 of 131 positions, mean gap 0.0149. The float reference scored 128 and 0.0149 |
+| Machine vs Ollama on the GPU, Q8_0 | Same top choice at 129 of 131 positions, mean gap 0.0175. The float reference scored 129 and 0.0175 |
+
+Moving the products to exact integers cost nothing measurable.
+
+Not yet exact: everything between the products. Normalization, position
+rotation, attention weights and the activation function still use the float32
+reference, and the conversion of a row sum back to a float is not yet pinned
+to a rounding rule. Until those are defined the machine is a partial
+specification. A matrix stored as floating point is refused.
 
 ## What a chip must read per token
 
@@ -127,6 +154,7 @@ loaded, which silently turns a GPU comparison into a CPU one.
 | `reader.py` | GGUF parser and weight decoders for F32, F16, Q4_0, Q5_0, Q8_0, Q4_K, Q5_K and Q6_K |
 | `tokenizer.py` | Byte-pair tokenizer built from the vocabulary inside the file |
 | `model.py` | Float32 forward pass with a key/value cache and the integer-datapath model |
+| `machine.py` | The forward pass with exact integer matrix products |
 | `verify.py`, `budget.py`, `formats.py` | The three measurements above |
 | `test_heddle3.py` | Offline tests: every decoder against a value-by-value transcription of its definition, file round trip, the cached forward pass against an independent whole-sequence computation, and refusals |
 
@@ -141,7 +169,8 @@ loaded, which silently turns a GPU comparison into a CPU one.
   bytes per weight in memory.
 - Chat templates, sampling, stop conditions and context shifting are the
   host's job and are not modelled.
-- No integer machine, engine, memory system or driver exists for this target.
+- The integer machine covers matrix products only. No engine, memory system
+  or driver exists for this target.
   The Heddle 2 engine does not run these models.
 
 ## What reaching the product target takes
@@ -159,9 +188,9 @@ loaded, which silently turns a GPU comparison into a CPU one.
 
 ## Next steps
 
-1. An integer machine for these files: 16-bit activations, weights in their
-   file encodings, every operation exactly defined, held to this reference
-   within a stated tolerance. It plays the part `vm.py` plays in Heddle 2.
+1. Finish the integer machine: exact definitions for normalization, rotation,
+   attention weights, the activation function and the float conversion, so it
+   can play the part `vm.py` plays in Heddle 2.
 2. More architectures, and a GPU-backed copy of the reference so 7B and 14B
    files can be compared with Ollama directly.
 3. An engine and memory-system design sized from the read-rate table.
