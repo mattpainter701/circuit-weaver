@@ -15,7 +15,7 @@ import numpy as np
 
 F32 = np.float32
 # architecture name in the file -> how positions are rotated into queries and keys
-ARCHITECTURES = {"qwen2": {"rotation": "split_halves"}}
+ARCHITECTURES = {"qwen2": {"rotation": "split_halves"}, "llama": {"rotation": "adjacent_pairs"}}
 
 
 def rms_norm(x, gain, eps):
@@ -28,6 +28,7 @@ class Reference:
         if arch not in ARCHITECTURES:
             raise ValueError(f"unsupported architecture {arch}")
         self.arch, self.bits, self.block = arch, activation_bits, activation_block
+        self.rotation = ARCHITECTURES[arch]["rotation"]
         # llama.cpp stores remembered keys and values in half precision unless told otherwise.
         self.cache_type = np.float16 if cache_half else F32
         self.layers = int(meta[f"{arch}.block_count"])
@@ -91,9 +92,18 @@ class Reference:
         return (np.rint(parts / scale) * scale).astype(F32).reshape(x.shape)
 
     def _rotate(self, x):
-        """Rotate each head's vector by the current position (first half paired with second half)."""
+        """Rotate each head's vector by the current position.
+
+        Families differ in which two values form a rotated pair: value i with
+        value i + half, or neighbours 2i and 2i + 1.
+        """
         angle = (F32(self.position) * self.rotation_steps).astype(F32)
         cos, sin = np.cos(angle, dtype=F32), np.sin(angle, dtype=F32)
+        if self.rotation == "adjacent_pairs":
+            out = np.empty_like(x)
+            a, b = x[:, 0::2], x[:, 1::2]
+            out[:, 0::2], out[:, 1::2] = a * cos - b * sin, a * sin + b * cos
+            return out
         half = self.head_dim // 2
         a, b = x[:, :half], x[:, half:]
         return np.concatenate([a * cos - b * sin, a * sin + b * cos], axis=1)

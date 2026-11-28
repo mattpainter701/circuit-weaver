@@ -5,10 +5,14 @@ Needs the third-party `regex` package for Unicode character classes.
 """
 import regex
 
-# pre-tokenizer name in the file -> the pattern llama.cpp applies for it
+WORDS = r"(?:'[sS]|'[tT]|'[rR][eE]|'[vV][eE]|'[mM]|'[lL][lL]|'[dD])|[^\r\n\p{L}\p{N}]?\p{L}+|%s|" \
+        r" ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"
+# pre-tokenizer name in the file -> what llama.cpp applies for it: the pattern, whether a piece
+# that is already a whole vocabulary entry skips merging, and whether a text begins with the
+# start marker when the file does not say
 SUPPORTED = {
-    "qwen2": r"(?:'[sS]|'[tT]|'[rR][eE]|'[vV][eE]|'[mM]|'[lL][lL]|'[dD])|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}|"
-             r" ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+",
+    "qwen2": {"pattern": WORDS % r"\p{N}", "whole_words": False, "starts": False},
+    "llama-bpe": {"pattern": WORDS % r"\p{N}{1,3}", "whole_words": True, "starts": True},
 }
 CONTROL, USER_DEFINED = 3, 4
 
@@ -34,7 +38,11 @@ class Tokenizer:
         self.ids = {text: number for number, text in enumerate(self.tokens)}
         self.rank = {tuple(line.split(" ", 1)): number
                      for number, line in enumerate(metadata["tokenizer.ggml.merges"])}
-        self.split = regex.compile(SUPPORTED[pre])
+        self.split = regex.compile(SUPPORTED[pre]["pattern"])
+        self.whole_words = SUPPORTED[pre]["whole_words"]
+        # Some families begin every text with a start marker. The file's own flag wins when present.
+        starts = metadata.get("tokenizer.ggml.add_bos_token", SUPPORTED[pre]["starts"])
+        self.start = int(metadata["tokenizer.ggml.bos_token_id"]) if starts else None
         self.alphabet = byte_alphabet()
         self.bytes_of = {char: value for value, char in self.alphabet.items()}
         kinds = metadata["tokenizer.ggml.token_type"]
@@ -62,13 +70,17 @@ class Tokenizer:
 
     def encode(self, text):
         """Token numbers for a string. Special tokens written out in the text are recognized."""
-        out = []
+        out = [] if self.start is None else [self.start]
         for piece in (self.special_split.split(text) if self.special_split else [text]):
             if piece in self.special:
                 out.append(self.ids[piece])
                 continue
             for word in self.split.findall(piece):
-                symbols = self._merge([self.alphabet[value] for value in word.encode("utf-8")])
+                symbols = [self.alphabet[value] for value in word.encode("utf-8")]
+                if self.whole_words and "".join(symbols) in self.ids:
+                    out.append(self.ids["".join(symbols)])
+                    continue
+                symbols = self._merge(symbols)
                 out.extend(self.ids[symbol] for symbol in symbols)
         return out
 

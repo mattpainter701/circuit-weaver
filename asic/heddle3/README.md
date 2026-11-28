@@ -88,6 +88,37 @@ reference, and the conversion of a row sum back to a float is not yet pinned
 to a rounding rule. Until those are defined the machine is a partial
 specification. A matrix stored as floating point is refused.
 
+## The 7B check, and a second model family
+
+The same comparison was run on the size the first card is built for, and on a
+second family. For 7B the weights stay on the graphics card as stored
+integers and are expanded as they are used (`gpu.py`); its integer products
+equal the processor's exactly.
+
+| Model | Implementation | Same top choice as Ollama | Mean gap | Worst gap |
+|---|---|---:|---:|---:|
+| Qwen2.5 Coder 7B, Q4_K_M | float reference | 130 of 130 | 0.0065 | 0.053 |
+| | **integer machine, 16-bit** | **130 of 130** | **0.0065** | 0.053 |
+| | 12-bit activations | 130 of 130 | 0.0080 | 0.055 |
+| | 8-bit, one scale per 32 values | 128 of 130 | 0.0080 | 0.076 |
+| | 8-bit, one scale per vector | 124 of 130 | 0.059 | 0.39 |
+| | Ollama GPU vs Ollama CPU | 103 of 105 comparable | 0.012 | 0.11 |
+| Llama 3.2 1B, Q4_K_M | float reference | 142 of 144 | 0.012 | 0.075 |
+| | integer machine, 16-bit | 142 of 144 | 0.012 | 0.075 |
+| | Ollama GPU vs Ollama CPU | 109 of 111 comparable | 0.023 | 0.17 |
+
+- **Sixteen-bit activations hold at 7B.** The integer machine is
+  indistinguishable from the float reference, and both sit closer to Ollama's
+  GPU run than Ollama's CPU run does.
+- Twelve bits also kept every top choice on this test. Eight bits with one
+  scale per vector did not.
+- The Llama family differs in how positions are rotated, in its tokenizer
+  rules, and in reusing the embedding table as the output matrix. All three
+  are handled as per-family data. Its tokenizer matched Hugging Face's on
+  2,030 tokens.
+- This is 130 to 144 positions per model from six short prompts. It supports
+  the datapath choice; it is not a quality benchmark.
+
 ## What a chip must read per token
 
 `budget.py` reads a file's tensor table and adds up the bytes a single token
@@ -128,8 +159,7 @@ Q4_K_M file. This is a model of the arithmetic, not an integer machine.
 Sixteen-bit activations with one scale per vector left every top choice
 unchanged on this text. That is the starting point for the chip's datapath:
 weights stay in their file encoding, and each block reduces to integer sums.
-One model and one passage is thin evidence; larger models may behave
-differently.
+The 7B check below confirms it at the target size.
 
 ## Use
 
@@ -155,18 +185,19 @@ loaded, which silently turns a GPU comparison into a CPU one.
 | `tokenizer.py` | Byte-pair tokenizer built from the vocabulary inside the file |
 | `model.py` | Float32 forward pass with a key/value cache and the integer-datapath model |
 | `machine.py` | The forward pass with exact integer matrix products |
+| `gpu.py` | The same two forward passes with matrix products on a graphics card, for models too large for memory. Needs PyTorch with CUDA |
 | `verify.py`, `budget.py`, `formats.py` | The three measurements above |
 | `test_heddle3.py` | Offline tests: every decoder against a value-by-value transcription of its definition, file round trip, the cached forward pass against an independent whole-sequence computation, and refusals |
 
 ## Limits
 
-- One architecture family is accepted, `qwen2`, and one model was compared
-  with Ollama. Llama, Mistral, Gemma and others are refused until each is
-  added and checked.
+- Two families are accepted, `qwen2` and `llama`, with three models compared
+  against Ollama. Mistral's older tokenizer, Gemma and others are refused
+  until each is added and checked.
+- The graphics-card path is checked by running it, not by the offline tests.
 - Q5_K, Q4_0 and F16 decoding is covered by the offline tests only; no real
   file using them was read.
-- The 7B and 14B files were sized, not run: the NumPy reference needs four
-  bytes per weight in memory.
+- The 14B file was sized, not run.
 - Chat templates, sampling, stop conditions and context shifting are the
   host's job and are not modelled.
 - The integer machine covers matrix products only. No engine, memory system
@@ -191,7 +222,6 @@ loaded, which silently turns a GPU comparison into a CPU one.
 1. Finish the integer machine: exact definitions for normalization, rotation,
    attention weights, the activation function and the float conversion, so it
    can play the part `vm.py` plays in Heddle 2.
-2. More architectures, and a GPU-backed copy of the reference so 7B and 14B
-   files can be compared with Ollama directly.
+2. More families, and longer comparison texts.
 3. An engine and memory-system design sized from the read-rate table.
 4. A llama.cpp backend running against a software model of the chip.

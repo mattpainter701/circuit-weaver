@@ -96,9 +96,9 @@ seconds [estimate]. Flashing a new model is a file write from the host.
 - One token of an 8B model is about 8 × 10⁹ multiply-accumulates of a 4- to
   8-bit weight by a 16-bit activation. At 100 tokens/s that is 8 × 10¹¹ per
   second: for example 3,200 lanes at 250 MHz [derived].
-- Sixteen-bit activations with one scale per vector left every top prediction
-  unchanged on the one model tested [measured, Heddle 3]. That is the working
-  assumption for the datapath and needs confirming on 7B-class models.
+- Sixteen-bit activations with one scale per vector, multiplied in exact
+  integers, matched Ollama at 130 of 130 positions on a 7B model [measured,
+  Heddle 3]. Twelve bits also held on that test.
 - The logic for this is small by modern standards [estimate]. The chip's size
   and cost are set by the six memory interfaces and the PCIe interface, which
   are licensed high-speed analog blocks.
@@ -156,7 +156,8 @@ per weight]. The engine and software are the same across tiers.
    cost. This sets the programme cost more than anything else.
 3. Memory pricing. GDDR6 spot prices roughly tripled between autumn 2025 and
    2026 by one account [cited]; GDDR7 contract pricing is unknown to us.
-4. Whether 16-bit activations hold on 7B-class models and on other families.
+4. Whether 12-bit activations are enough across families, which would shrink
+   the datapath. Sixteen bits is confirmed at 7B on one family.
 5. Lane count for acceptable prompt-processing speed.
 6. Context cache size and layout in the 12 GB.
 
