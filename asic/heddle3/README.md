@@ -60,33 +60,52 @@ A chip therefore cannot be accepted by comparing it with llama.cpp bit for
 bit. Its exact contract has to be an integer machine of our own, held to the
 float reference within a stated tolerance. That machine has been started below.
 
-## The integer machine, stage 1
+## The integer machine
 
-`machine.py` replaces every weight-matrix product with integer arithmetic on
-the numbers stored in the file. These products are where a chip spends its
-time and all of its weight-memory traffic.
+`machine.py` is a complete, exactly defined way to run a model file. Every
+result is fixed bit for bit, so hardware can be checked against it without a
+tolerance. Its rules:
 
-- The input vector becomes 16-bit integers with one scale.
-- Each block is a sum of small stored integers times those inputs.
-- A row is a 64-bit sum of block sums times the file's block scales, which are
-  whole numbers once multiplied by 2²⁴.
+1. **Bulk arithmetic is exact integer arithmetic.** For a matrix product the
+   input becomes 16-bit integers with one scale, and each row is a 64-bit sum
+   of the file's stored integers times those inputs. Attention works the same
+   way: queries, keys and values are 16-bit integers with one scale per head,
+   keys and values are remembered in that form, and scores and the weighted
+   mix are integer sums. These sums do not depend on the order of addition.
+2. **Everything else is single-precision IEEE arithmetic in a written order**:
+   add, subtract, multiply, divide, square root and conversions, with sums
+   running first element to last.
+3. **`exp`, `sin`, `cos` and one power are correctly rounded**: the true value
+   rounded to the nearest single-precision number. That depends on no library,
+   and a hardware unit for a one-argument function can be tested on every
+   possible input.
+4. **An integer sum becomes a float** by three IEEE steps: convert to double,
+   multiply by the scale, convert to single.
 
-The row sum is exact: no rounding, and no dependence on the order of addition.
-Hardware can be checked against it bit for bit.
+A matrix stored as floating point is refused.
 
 | Check | Result |
 |---|---|
-| Row sums against exact rational arithmetic | Equal for all six quantized encodings, in the offline tests |
-| Machine vs Ollama on the GPU, Q4_K_M | Same top choice at 128 of 131 positions, mean gap 0.0149. The float reference scored 128 and 0.0149 |
-| Machine vs Ollama on the GPU, Q8_0 | Same top choice at 129 of 131 positions, mean gap 0.0175. The float reference scored 129 and 0.0175 |
+| Row sums against exact rational arithmetic | Equal for all six quantized encodings |
+| `exp`, `sin`, `cos` against 300-bit arithmetic | Nearest single-precision value on every tested input |
+| Repeat run from a cleared state | Identical bits |
+| Qwen2.5 0.5B, Q4_K_M, vs Ollama | Same top choice at 128 of 131 positions, mean gap 0.0150 (float reference: 128, 0.0149) |
+| Llama 3.2 1B, Q4_K_M, vs Ollama | 142 of 144, mean gap 0.0119 (float reference: 142, 0.0117) |
+| Qwen2.5 Coder 7B, Q4_K_M, vs Ollama | 130 of 130, mean gap 0.0065 (float reference: 130, 0.0065) |
 
-Moving the products to exact integers cost nothing measurable.
+Making the whole computation exact, including 16-bit keys and values, cost
+nothing measurable against Ollama.
 
-Not yet exact: everything between the products. Normalization, position
-rotation, attention weights and the activation function still use the float32
-reference, and the conversion of a row sum back to a float is not yet pinned
-to a rounding rule. Until those are defined the machine is a partial
-specification. A matrix stored as floating point is refused.
+What this specification does not yet settle:
+
+- It defines results, not a hardware schedule. Operation order inside the
+  float steps is fixed, but which unit computes what, and when, is open.
+- Float steps remain. They are a small share of the work and are exactly
+  defined, but a chip needs single-precision units for them, including a
+  correctly rounded exponential.
+- The test for correct rounding samples inputs; it is not exhaustive.
+- Keys and values at 16 bits per number set the context memory: two bytes per
+  stored value.
 
 ## The 7B check, and a second model family
 
@@ -99,6 +118,7 @@ equal the processor's exactly.
 |---|---|---:|---:|---:|
 | Qwen2.5 Coder 7B, Q4_K_M | float reference | 130 of 130 | 0.0065 | 0.053 |
 | | **integer machine, 16-bit** | **130 of 130** | **0.0065** | 0.053 |
+| | integer matrix products only | 130 of 130 | 0.0065 | 0.053 |
 | | 12-bit activations | 130 of 130 | 0.0080 | 0.055 |
 | | 8-bit, one scale per 32 values | 128 of 130 | 0.0080 | 0.076 |
 | | 8-bit, one scale per vector | 124 of 130 | 0.059 | 0.39 |
@@ -163,7 +183,7 @@ The 7B check below confirms it at the target size.
 
 ## Use
 
-The reference needs NumPy and `regex`. The comparison also needs a running
+The reference needs NumPy and `regex`; the machine also needs `mpmath`. The comparison also needs a running
 Ollama server with the model pulled.
 
 ```sh
@@ -184,7 +204,7 @@ loaded, which silently turns a GPU comparison into a CPU one.
 | `reader.py` | GGUF parser and weight decoders for F32, F16, Q4_0, Q5_0, Q8_0, Q4_K, Q5_K and Q6_K |
 | `tokenizer.py` | Byte-pair tokenizer built from the vocabulary inside the file |
 | `model.py` | Float32 forward pass with a key/value cache and the integer-datapath model |
-| `machine.py` | The forward pass with exact integer matrix products |
+| `machine.py` | The integer machine: the exact specification |
 | `gpu.py` | The same two forward passes with matrix products on a graphics card, for models too large for memory. Needs PyTorch with CUDA |
 | `verify.py`, `budget.py`, `formats.py` | The three measurements above |
 | `test_heddle3.py` | Offline tests: every decoder against a value-by-value transcription of its definition, file round trip, the cached forward pass against an independent whole-sequence computation, and refusals |
@@ -200,8 +220,7 @@ loaded, which silently turns a GPU comparison into a CPU one.
 - The 14B file was sized, not run.
 - Chat templates, sampling, stop conditions and context shifting are the
   host's job and are not modelled.
-- The integer machine covers matrix products only. No engine, memory system
-  or driver exists for this target.
+- No engine, memory system or driver exists for this target.
   The Heddle 2 engine does not run these models.
 
 ## What reaching the product target takes
@@ -219,9 +238,8 @@ loaded, which silently turns a GPU comparison into a CPU one.
 
 ## Next steps
 
-1. Finish the integer machine: exact definitions for normalization, rotation,
-   attention weights, the activation function and the float conversion, so it
-   can play the part `vm.py` plays in Heddle 2.
+1. Turn the machine's rules into an engine design: units, schedule and
+   memory layout, checked against `machine.py` bit for bit.
 2. More families, and longer comparison texts.
 3. An engine and memory-system design sized from the read-rate table.
 4. A llama.cpp backend running against a software model of the chip.

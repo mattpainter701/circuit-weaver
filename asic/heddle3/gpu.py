@@ -9,7 +9,7 @@ between matrix products still runs in NumPy. Needs PyTorch with CUDA.
 import numpy as np
 import reader
 import torch
-from machine import SCALE_BITS, to_integers
+from machine import SCALE_BITS, Machine, from_sum, to_integers
 from model import Reference
 
 F32 = np.float32
@@ -66,7 +66,7 @@ class GpuReference(Reference):
         return torch.cat(out).cpu().numpy()
 
 
-class GpuMachine(Reference):
+class GpuMachine(Machine):
     """Exact integer products. Block sums stay below 2**53, so float64 holds them exactly."""
 
     def _matrix(self, file, name):
@@ -104,5 +104,4 @@ class GpuMachine(Reference):
                 lows = (matrix["low"][part].double().reshape(rows, matrix["blocks"], -1) * grouped).sum(dim=2)
                 total = total - (matrix["E"][part].reshape(rows, -1) * lows.long()).sum(dim=1)
             out.append(total)
-        total = torch.cat(out).cpu().numpy()
-        return (total.astype(np.float64) * (np.float64(scale) / 2 ** SCALE_BITS)).astype(F32)
+        return from_sum(torch.cat(out).cpu().numpy(), scale)

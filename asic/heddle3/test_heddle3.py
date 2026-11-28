@@ -248,13 +248,34 @@ class Heddle3Test(unittest.TestCase):
         tokens = [3, 1, 4, 1, 5, 9, 2, 6]
         exact = machine.Machine(reader.File(self.path))
         rounded = Reference(reader.File(self.path), activation_bits=16)
-        gap = max(np.abs(exact.step(token) - rounded.step(token)).max() for token in tokens)
-        self.assertLess(gap, 1e-3)
+        first = [exact.step(token) for token in tokens]
+        gap = max(np.abs(got - rounded.step(token)).max() for got, token in zip(first, tokens))
+        self.assertLess(gap, 5e-3)
+        exact.reset()  # a second run from a clear state repeats every bit
+        for got, token in zip(first, tokens):
+            self.assertTrue(np.array_equal(exact.step(token).view(np.uint32), got.view(np.uint32)))
         meta, _, tensors = tiny_model(self.rng)
         other = Path(self.dir.name) / "float.gguf"
         write_gguf(other, meta, tensors)
         with self.assertRaises(ValueError):
             machine.Machine(reader.File(other))
+
+    def test_functions_are_correctly_rounded(self):
+        import mpmath
+        values = np.concatenate([self.rng.uniform(-20, 20, 400), self.rng.uniform(-1e-3, 1e-3, 100),
+                                 [0.0, 1.0, -1.0, 88.0, -104.0, 1e5]]).astype(F32)
+        for name, true in (("exp", mpmath.exp), ("sin", mpmath.sin), ("cos", mpmath.cos)):
+            got = machine.rounded(name, values)
+            with mpmath.workprec(300):
+                for x, y in zip(values, got):
+                    if not np.isfinite(y):  # past the largest float32 the result is infinity
+                        continue
+                    exact = true(mpmath.mpf(float(x)))
+                    error = abs(exact - mpmath.mpf(float(y)))
+                    for neighbour in (np.nextafter(y, F32(np.inf)), np.nextafter(y, F32(-np.inf))):
+                        self.assertLessEqual(error, abs(exact - mpmath.mpf(float(neighbour))), (name, x))
+        self.assertEqual(machine.rounded_power(F32(4.0), 1, 2), F32(2.0))
+        self.assertEqual(machine.total(np.array([1e8, 1.0, -1e8], F32)), F32(0.0))  # first to last, not rearranged
 
     def test_unlisted_architecture_is_refused(self):
         meta, _, tensors = tiny_model(self.rng, arch="mystery")

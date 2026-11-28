@@ -65,8 +65,8 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - name: Install NumPy and regex
-        run: python -m pip install numpy regex
+      - name: Install NumPy, regex and mpmath
+        run: python -m pip install numpy regex mpmath
       - name: Check decoders, file handling and the forward pass
         run: cd asic/heddle3 && python test_heddle3.py
 

@@ -15,7 +15,7 @@ both are in hand. Every stage ends in something that runs.
 | # | Stage | What it delivers | Proves | Rough effort |
 |---|---|---|---|---|
 | 0 | Reference (**done**) | Heddle 3: reads unmodified GGUF files, matches Ollama within Ollama's own backend-to-backend spread | We can define "correct" for a published model | done |
-| 1 | Integer machine (**started**: exact matrix products, 7B check passed) | Exact integer specification of the engine: 16-bit activations, weights in file encodings. More model families. GPU-backed reference so 7B files are compared with Ollama directly | The chip's arithmetic gives the same answers on real 7-8B models | 4-8 weeks, software |
+| 1 | Integer machine (**specification done**, checked on 0.5B, 1B and 7B models; more families still to add) | Exact integer specification of the engine: 16-bit activations, weights in file encodings. More model families. GPU-backed reference so 7B files are compared with Ollama directly | The chip's arithmetic gives the same answers on real 7-8B models | 4-8 weeks, software |
 | 2 | Software card | A llama.cpp backend talking to a software model of the card. `ollama run` works through it | The product experience and the driver, before any hardware | 6-10 weeks, software |
 | 3 | FPGA prototype | Engine RTL on an FPGA board with PCIe, checked against the integer machine. Runs a small model at full speed, or an 8B model slowly | The engine, loader and driver on real hardware | 3-5 months; boards in the low thousands of dollars |
 | 4 | Chip design study | Process and interface-IP choice, lane count, power from datasheets, unit cost, programme cost. Vendor quotes | Whether the business case closes | 6-10 weeks; needs vendor conversations |

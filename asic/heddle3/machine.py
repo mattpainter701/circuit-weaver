@@ -1,22 +1,32 @@
-"""Integer machine, stage 1: every weight-matrix product computed exactly.
+"""Integer machine: a complete, exactly defined way to run a GGUF model.
 
-Matrix products are where a chip spends its time and its memory traffic. Here
-each one is done in integers taken straight from the model file:
+Every result is fixed bit for bit by the rules below, so hardware can be
+checked against this file without a tolerance.
 
-    input   x  ->  16-bit integers a with one scale s        (a = round(x / s))
-    block      ->  I = sum(scale_g * value_j * a_j)   and   J = sum(low_g * a_j)
-    row     Y  =   sum over blocks of  D * I - E * J         (64-bit integer)
-    output     =   Y * s / 2**24
+1. Bulk arithmetic is exact integer arithmetic.
+   - Matrix products: the input becomes 16-bit integers `a` with one scale `s`
+     (`a = round(x / s)`, ties to even, `s = max|x| / 32767`). Each row is the
+     64-bit sum `Y = sum(D * I - E * J)` over blocks, where `I` and `J` are
+     sums of the file's stored integers times `a`, and `D`, `E` are the file's
+     half-precision block scales times 2**24.
+   - Attention: queries, keys and values are 16-bit integers with one scale
+     per head. Keys and values are remembered in that form. Scores and the
+     weighted mix of values are 64-bit integer sums.
+2. Everything else is IEEE 754 single-precision arithmetic, one operation at a
+   time, in the order written in `Machine.step`: add, subtract, multiply,
+   divide, square root, and conversions. No fused multiply-add. Sums run from
+   the first element to the last.
+3. `exp`, `sin`, `cos` and the one power used for the rotation table are
+   correctly rounded: the true value rounded to the nearest single-precision
+   number. That definition depends on no library, and for the one-argument
+   functions a hardware unit can be tested on every possible input.
+4. An integer sum becomes a float by IEEE conversion to double precision, one
+   double multiplication by the scale, and IEEE conversion to single.
 
-`value`, `scale` and `low` are the small integers stored in the file. D and E
-are the file's half-precision block scales times 2**24, which makes them whole
-numbers. Y is therefore exact, with no rounding and no dependence on the order
-of addition, so hardware can be checked against it bit for bit.
-
-Everything between matrix products (normalization, rotation, attention
-weights, the activation function) is still the float32 reference. Giving those
-exact definitions is the remaining part of stage 1.
+Needs NumPy and mpmath. mpmath settles the rare result that lies within a hair
+of a rounding boundary.
 """
+import mpmath
 import numpy as np
 import reader
 from model import Reference
@@ -24,7 +34,40 @@ from model import Reference
 F32 = np.float32
 ACTIVATION_BITS = 16
 LIMIT = ACTIVATION_BITS - 1
+TOP = 2 ** LIMIT - 1
 SCALE_BITS = 24  # a half-precision number times 2**24 is always an integer
+FUNCTIONS = {"exp": (np.exp, mpmath.exp), "sin": (np.sin, mpmath.sin), "cos": (np.cos, mpmath.cos)}
+
+
+def rounded(name, x):
+    """A function of float32 values, correctly rounded to float32."""
+    x = np.asarray(x, F32)
+    quick, slow = FUNCTIONS[name]
+    with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+        wide = quick(x.astype(np.float64))
+        slack = np.abs(wide) * 2.0 ** -45  # far wider than the library's own error
+        low, high = (wide - slack).astype(F32), (wide + slack).astype(F32)
+    out = low.copy()
+    for index in np.flatnonzero((low != high) & np.isfinite(wide)):  # too close to a boundary to trust
+        with mpmath.workprec(240):
+            true = slow(mpmath.mpf(float(x.flat[index])))
+            middle = (mpmath.mpf(float(low.flat[index])) + mpmath.mpf(float(high.flat[index]))) / 2
+            out.flat[index] = low.flat[index] if true < middle else high.flat[index]
+    return out
+
+
+def rounded_power(base, numerator, denominator):
+    """base ** (numerator / denominator), correctly rounded to float32."""
+    with mpmath.workprec(240):
+        true = mpmath.power(mpmath.mpf(float(base)), mpmath.mpf(numerator) / denominator)
+        near = F32(float(true))  # close; its neighbour on the far side of the true value may be closer
+        other = np.nextafter(near, F32(np.inf) if mpmath.mpf(float(near)) < true else F32(-np.inf))
+        return near if abs(true - mpmath.mpf(float(near))) <= abs(true - mpmath.mpf(float(other))) else other
+
+
+def total(values, axis=-1):
+    """Float32 sum from the first element to the last."""
+    return np.take(np.cumsum(values, axis=axis, dtype=F32), -1, axis=axis)
 
 
 def integer_form(raw, kind, shape):
@@ -48,7 +91,7 @@ def integer_form(raw, kind, shape):
         form["E"] = np.rint(p["floor"].astype(np.float64) * 2 ** SCALE_BITS).astype(np.int64).reshape(rows, blocks)
         bound = bound + np.abs(form["L"]).sum(axis=2, dtype=np.float64) * np.abs(form["E"])
     # Largest value any row sum can reach must fit the 64-bit accumulator.
-    if bound.sum(axis=1).max() * (2 ** LIMIT - 1) >= 2.0 ** 62:
+    if bound.sum(axis=1).max() * TOP >= 2.0 ** 62:
         raise ValueError("row sum could overflow 64 bits")
     return form
 
@@ -56,21 +99,45 @@ def integer_form(raw, kind, shape):
 def to_integers(x):
     """A float32 vector as 16-bit integers and their scale."""
     top = np.max(np.abs(x))
-    scale = F32(1) if top == 0 else F32(top) / F32(2 ** LIMIT - 1)
+    scale = F32(1) if top == 0 else F32(top) / F32(TOP)
     return np.rint(x / scale).astype(np.int64), scale
+
+
+def rows_to_integers(x):
+    """Each row of a float32 array as 16-bit integers with its own scale."""
+    top = np.max(np.abs(x), axis=-1, keepdims=True)
+    scale = np.where(top == 0, F32(1), top / F32(TOP)).astype(F32)
+    return np.rint(x / scale).astype(np.int64), scale[..., 0]
 
 
 def row_sums(form, a):
     """Exact 64-bit row sums Y for integer input `a`."""
     a = a.reshape(-1, form["per_block"])
-    total = (form["D"] * np.einsum("rbj,bj->rb", form["W"], a, dtype=np.int64, casting="unsafe")).sum(axis=1)
+    out = (form["D"] * np.einsum("rbj,bj->rb", form["W"], a, dtype=np.int64, casting="unsafe")).sum(axis=1)
     if "L" in form:
-        total -= (form["E"] * np.einsum("rbj,bj->rb", form["L"], a, dtype=np.int64, casting="unsafe")).sum(axis=1)
-    return total
+        out -= (form["E"] * np.einsum("rbj,bj->rb", form["L"], a, dtype=np.int64, casting="unsafe")).sum(axis=1)
+    return out
+
+
+def from_sum(value, scale):
+    """Rule 4: an integer sum and its scale as float32."""
+    return (value.astype(np.float64) * (np.float64(scale) / 2 ** SCALE_BITS)).astype(F32)
 
 
 class Machine(Reference):
-    """The reference with every matrix product replaced by the exact integer kernel."""
+    def __init__(self, file):
+        super().__init__(file, cache_half=False)
+        # Rotation rates: one correctly rounded power, then repeated float32 multiplication.
+        base = file.metadata.get(f"{self.arch}.rope.freq_base", 10000.0)
+        ratio = rounded_power(F32(base), -2, self.head_dim)
+        self.rotation_steps = np.ones(self.head_dim // 2, F32)
+        for index in range(1, len(self.rotation_steps)):
+            self.rotation_steps[index] = self.rotation_steps[index - 1] * ratio
+        self.inverse_root = F32(1) / np.sqrt(F32(self.head_dim))
+
+    def reset(self):
+        self.position = 0
+        self.memory = [{"k": [], "ks": [], "v": [], "vs": []} for _ in range(self.layers)]
 
     def _matrix(self, file, name):
         shape, kind, _, _ = file.tensors[name]
@@ -80,4 +147,52 @@ class Machine(Reference):
 
     def _times(self, matrix, x):
         a, scale = to_integers(x)
-        return (row_sums(matrix, a).astype(np.float64) * (np.float64(scale) / 2 ** SCALE_BITS)).astype(F32)
+        return from_sum(row_sums(matrix, a), scale)
+
+    def _norm(self, x, gain):
+        mean = total(x * x) / F32(len(x))
+        return (x * (F32(1) / np.sqrt(mean + self.eps))) * gain
+
+    def _turn(self, x, cos, sin):
+        if self.rotation == "adjacent_pairs":
+            out = np.empty_like(x)
+            a, b = x[:, 0::2], x[:, 1::2]
+            out[:, 0::2], out[:, 1::2] = a * cos - b * sin, a * sin + b * cos
+            return out
+        half = self.head_dim // 2
+        a, b = x[:, :half], x[:, half:]
+        return np.concatenate([a * cos - b * sin, a * sin + b * cos], axis=1)
+
+    def step(self, token):
+        """Consume one token and return the logits for the next one."""
+        if self.position >= self.context:
+            raise RuntimeError("context is full")
+        heads, shared, dim = self.heads, self.kv_heads, self.head_dim
+        group = heads // shared
+        angle = F32(self.position) * self.rotation_steps
+        cos, sin = rounded("cos", angle), rounded("sin", angle)
+        x = self.embed[token].astype(F32)
+        for w, memory in zip(self.blocks, self.memory):
+            h = self._norm(x, w["attn_norm"])
+            q = self._turn((self._times(w["q"], h) + w["qb"]).reshape(heads, dim), cos, sin)
+            k = self._turn((self._times(w["k"], h) + w["kb"]).reshape(shared, dim), cos, sin)
+            v = (self._times(w["v"], h) + w["vb"]).reshape(shared, dim)
+            (qi, qs), (ki, ks), (vi, vs) = rows_to_integers(q), rows_to_integers(k), rows_to_integers(v)
+            for key, value in (("k", ki), ("ks", ks), ("v", vi), ("vs", vs)):
+                memory[key].append(value)
+            keys, key_scale = np.stack(memory["k"]), np.stack(memory["ks"])        # (time, head, dim), (time, head)
+            values, value_scale = np.stack(memory["v"]), np.stack(memory["vs"])
+            dots = np.einsum("kgd,tkd->kgt", qi.reshape(shared, group, dim), keys)   # exact
+            score = ((dots.astype(F32) * qs.reshape(shared, group, 1)) * key_scale.T[:, None, :]) * self.inverse_root
+            raised = rounded("exp", score - score.max(axis=2, keepdims=True))
+            weight = raised / total(raised, axis=2)[..., None]
+            ci, cs = rows_to_integers(weight * value_scale.T[:, None, :])
+            mixed = np.einsum("kgt,tkd->kgd", ci, values).astype(F32) * cs[..., None]  # exact sum, then scale
+            x = (x + self._times(w["o"], mixed.reshape(self.width))) + w["ob"]
+            h = self._norm(x, w["ffn_norm"])
+            gate, up = self._times(w["gate"], h), self._times(w["up"], h)
+            with np.errstate(over="ignore"):
+                hidden = (gate / (F32(1) + rounded("exp", -gate))) * up
+            x = x + self._times(w["down"], hidden)
+        self.position += 1
+        return self._times(self.out, self._norm(x, self.out_norm))
