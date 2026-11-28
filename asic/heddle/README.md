@@ -139,12 +139,14 @@ The readback named the exact row. The pin replay did not notice until clock
 
 Mapped to the IHP SG13G2 typical-corner library with Yosys and ABC, the tile
 is 12,784 cells and 139,873 µm². Set `HEDDLE_LIBERTY` to that library's path
-to reproduce the figure with `check.sh`. The slot size and the layout results
+to reproduce the figure with `check.sh`. The tile has been placed and routed
+on a 4x2 slot with clean DRC, LVS and timing. The results and their caveats
 are in [silicon/README.md](silicon/README.md).
 
 ## Limits
 
-- Simulation and synthesis only. No sample has been fabricated or measured.
+- Simulation, synthesis and one layout run only. No sample has been fabricated
+  or measured, and the shuttle precheck has not been run.
 - The model has a four-character memory and no notion of words or meaning.
 - Timing is constrained at 25 MHz. Higher clock rates are untested.
 - The sampler's table approximates the intended distribution with 32 levels.

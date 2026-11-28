@@ -27,8 +27,14 @@ import sys
 from pathlib import Path
 
 metrics = json.loads(Path(sys.argv[1]).read_text())
-if metrics.get("design__max_fanout_violation__count"):
-    raise SystemExit("post-route fanout violations remain")
+hard = ["route__drc_errors", "klayout__drc_error__count", "magic__drc_error__count", "design__lvs_error__count",
+        "antenna__violating__nets", "design__max_slew_violation__count", "design__max_cap_violation__count",
+        "design__xor_difference__count"]
+failed = [name for name in hard if metrics[name]]
+if failed or metrics["timing__setup__ws"] < 0 or metrics["timing__hold__ws"] < 0:
+    raise SystemExit(f"signoff metrics failed: {failed or 'negative slack'}")
+# Fan-out above the flow's guideline is reported, not gated: slew and capacitance are the electrical limits.
+print(f"fan-out guideline exceeded on {metrics.get('design__max_fanout_violation__count', 0)} nets")
 PY
 # Replay the full host scenario on the routed gate netlist with the PDK cell models.
 top=tt_um_heddle
