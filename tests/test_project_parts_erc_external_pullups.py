@@ -233,6 +233,10 @@ def test_failed_erc_keeps_violations_and_clears_on_success(tmp_path, elsewhere, 
     assert result["kicad_verified"] is True
     assert not (out / ERC_REPORT_FILENAME).exists(), "stale failure evidence survived a passing run"
 
+    # The published canonical spec must resolve the same project parts.
+    canonical = _load_spec_file(out / "canonical_spec.yaml")
+    assert "unresolved-component" not in _codes(_validate(canonical))
+
 
 def test_mcp_generate_reports_erc_violations(tmp_path, elsewhere, monkeypatch):
     from circuit_weaver.mcp_server import _generate_artifacts_tool
@@ -310,7 +314,8 @@ def test_auto_repair_does_not_add_pullups_for_external_nets(tmp_path, elsewhere)
     )
 
     def i2c_repairs(compiled):
-        return [a for a in compiled.repair_actions if (a.get("kind") if isinstance(a, dict) else a.kind) == "i2c_pullups"]
+        kinds = [a.get("kind") if isinstance(a, dict) else a.kind for a in compiled.repair_actions]
+        return [kind for kind in kinds if kind == "i2c_pullups"]
 
     assert i2c_repairs(plain), "fixture should trigger the synthesized pull-up repair when nothing is declared"
     assert not i2c_repairs(declared)

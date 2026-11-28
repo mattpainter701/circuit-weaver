@@ -2884,7 +2884,9 @@ def _generate_artifacts_in_place(
         evidence_by_ref = {}
     report.evidence_manifest = evidence_manifest_path.name
     evidence_ledger.write(output_path)
-    canonical_spec_path.write_text(spec_to_yaml_text(compiled.ir.to_dict()), encoding="utf-8", newline="")
+    canonical_spec_path.write_text(
+        spec_to_yaml_text(_canonical_spec_for_output(compiled.ir, output_path)), encoding="utf-8", newline=""
+    )
     ir_path.write_text(json.dumps(compiled.ir.to_dict(), indent=2), encoding="utf-8", newline="")
     report_path.write_text(json.dumps(report.to_dict(), indent=2), encoding="utf-8", newline="")
 
@@ -3259,6 +3261,28 @@ def _merge_append_only_log(staged: Path, live: Path) -> None:
 
 
 ERC_REPORT_FILENAME = "erc_report.json"
+
+
+def _canonical_spec_for_output(ir: DesignIR, output_dir: Path) -> dict[str, Any]:
+    """Canonical spec whose ``components_db`` still resolves from the output.
+
+    The authored path is relative to the source spec; canonical_spec.yaml lives
+    in the output directory, so the path is re-expressed relative to it (the
+    staging directory is a sibling of the output, so the result is identical).
+    """
+    canonical = ir.to_dict()
+    if canonical.get("components_db") and ir.source_path:
+        from .project_spec import resolve_components_db_path
+
+        try:
+            resolved = resolve_components_db_path(ir.components_db, ir.source_path)
+            if resolved is not None:
+                canonical["components_db"] = Path(os.path.relpath(resolved, Path(output_dir).resolve())).as_posix()
+        except (FileNotFoundError, ValueError):
+            # Resolution already succeeded during compile; a relpath across
+            # drives (ValueError) keeps the authored value rather than failing.
+            pass
+    return canonical
 
 
 class KiCadVerificationError(ValueError):

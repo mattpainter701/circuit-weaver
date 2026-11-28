@@ -957,7 +957,10 @@ def resolve_components_db_path(components_db: Any, source_path: Any = None) -> P
                 return sibling
         return None
     raw = Path(declared).expanduser()
-    candidates = [raw] if raw.is_absolute() else [p for p in ((spec_dir / raw) if spec_dir else None, Path.cwd() / raw) if p]
+    if raw.is_absolute():
+        candidates = [raw]
+    else:
+        candidates = ([spec_dir / raw] if spec_dir is not None else []) + [Path.cwd() / raw]
     for candidate in candidates:
         if candidate.is_file() or candidate.is_dir():
             return candidate.resolve()
