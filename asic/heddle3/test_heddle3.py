@@ -242,6 +242,13 @@ class Heddle3Test(unittest.TestCase):
                     exact += sum(w * int(v) for w, v in zip(weights, a[block * per_block:(block + 1) * per_block]))
                 self.assertEqual(Fraction(int(got[row]), 2 ** 24), exact, name)
 
+    def test_a_scale_that_is_not_a_number_is_refused(self):
+        raw = bytearray(self.rng.integers(0, 256, 2 * 34, dtype=np.uint8).tobytes())
+        struct.pack_into("<e", raw, 0, 0.01)
+        struct.pack_into("<e", raw, 34, float("inf"))
+        with self.assertRaises(ValueError):
+            machine.integer_form(bytes(raw), 8, (1, 64))
+
     def test_machine_follows_the_reference_and_refuses_float_matrices(self):
         meta, _, tensors = tiny_model(self.rng, quantized=True)
         write_gguf(self.path, meta, tensors)

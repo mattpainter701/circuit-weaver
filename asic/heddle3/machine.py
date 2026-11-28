@@ -78,6 +78,8 @@ def integer_form(raw, kind, shape):
     if cols % per_block:
         raise ValueError("matrix rows do not fall on block boundaries")
     blocks = cols // per_block
+    if not all(np.isfinite(p[key]).all() for key in ("step", "floor") if key in p):
+        raise ValueError("a block scale is not a finite number")
     weights = p["value"] * p["scale"][:, :, None] if "scale" in p else p["value"]
     if np.abs(weights).max() > np.iinfo(np.int16).max:
         raise ValueError("integer weight does not fit 16 bits")

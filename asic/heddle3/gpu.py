@@ -75,6 +75,8 @@ class GpuMachine(Machine):
             raise ValueError(f"{name} is not stored as integers; the machine cannot multiply by it")
         for key, scaled in (("step", "D"), ("floor", "E")):
             if key in matrix:
+                if not torch.isfinite(matrix[key]).all():
+                    raise ValueError("a block scale is not a finite number")
                 matrix[scaled] = torch.round(matrix[key].double() * 2 ** SCALE_BITS).long()
         # Largest value any row sum can reach must fit the 64-bit accumulator.
         size = matrix["value"].abs().sum(dim=2, dtype=torch.float64)
