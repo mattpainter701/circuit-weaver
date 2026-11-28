@@ -1,12 +1,12 @@
 """Checks that need no model download and no server: NumPy and `regex` only."""
 import struct
-from fractions import Fraction
 import tempfile
 import unittest
+from fractions import Fraction
 from pathlib import Path
 
-import numpy as np
 import machine
+import numpy as np
 import reader
 from model import Reference
 from tokenizer import Tokenizer

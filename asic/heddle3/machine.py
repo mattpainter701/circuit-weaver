@@ -18,7 +18,6 @@ weights, the activation function) is still the float32 reference. Giving those
 exact definitions is the remaining part of stage 1.
 """
 import numpy as np
-
 import reader
 from model import Reference
 
