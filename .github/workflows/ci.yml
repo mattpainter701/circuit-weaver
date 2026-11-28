@@ -45,6 +45,17 @@ jobs:
       - name: Check the hardwired model against its reference
         run: sh asic/heddle/check.sh
 
+  heddle2:
+    name: Heddle 2 engine against its reference machine
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install RTL tools
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends iverilog yosys
+      - name: Run two models on the engine in RTL and gates
+        run: sh asic/heddle2/check.sh
+
   test:
     name: Python ${{ matrix.python-version }} / ${{ matrix.os }}
     runs-on: ${{ matrix.os }}

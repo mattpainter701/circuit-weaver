@@ -9,7 +9,8 @@ model. A host pushes characters in and reads predicted characters out over SPI.
 questions or reason, and no shuttle slot is large enough for a model that can.
 The [sizing study](scaling.md) works through what a 16-billion-parameter
 version would take, and the [host card](card/README.md) shows the PCI Express
-side of the concept.
+side of the concept. [Heddle 2](../heddle2/README.md) is the scalable successor:
+one engine that runs any model image from a writable weight store.
 
 Prompted with `the board ` and with its sampler on, the reference model
 continues:
