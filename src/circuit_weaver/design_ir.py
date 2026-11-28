@@ -26,11 +26,13 @@ _CANONICAL_KEYS = {
     "power_domains",
     "approved_overrides",
     "pcb_constraints",
+    "external_pullups",
 }
 # Spec keys that steer how parts are resolved rather than describing blocks.
 # ``_source_path`` is runtime-only: loaders record where the spec file lives so
 # relative ``components_db`` paths resolve against it. It is never serialized.
 _RESOLUTION_KEYS = ("components_db", "_source_path")
+_EXTERNAL_PULLUP_KEYS = {"nets", "provided_by", "rail", "reference"}
 _BLOCK_KINDS = {"template", "component"}
 _INTERFACE_DIRECTIONS = {"input", "output", "bidirectional", "passive"}
 _POWER_DIRECTIONS = {"source", "load", "bidirectional"}
@@ -247,6 +249,10 @@ class DesignIR:
     approved_overrides: list[dict[str, Any]] = field(default_factory=list)
     pcb_constraints: list[dict[str, Any]] = field(default_factory=list)
     operating_cases: dict[str, Any] | None = None
+    # Off-board conditioning the design relies on (e.g. a host that owns the
+    # I2C/SMBus pull-ups of a plug-in module). Validators treat these nets as
+    # satisfied but report each assumption; see ``_normalize_external_pullups``.
+    external_pullups: list[dict[str, Any]] = field(default_factory=list)
     # Project-local part registry (as authored) and the spec file location
     # used to resolve it. ``source_path`` is runtime-only.
     components_db: str = ""
@@ -266,6 +272,65 @@ def _normalize_override(item: dict[str, Any]) -> dict[str, Any]:
         raise ValueError(f"Unknown approved override kind '{normalized['kind']}'. Expected one of: {valid}")
     normalized["target"] = str(normalized.get("target", "")).strip()
     return normalized
+
+
+def _normalize_external_pullups(raw: Any) -> list[dict[str, Any]]:
+    """Normalize ``external_pullups`` declarations, failing closed on ambiguity.
+
+    Each entry names nets whose pull-ups live off this board and who provides
+    them, for example a motherboard that owns a module's sideband bus::
+
+        external_pullups:
+          - nets: [HSCL, HSDA]
+            provided_by: Host motherboard (JEDEC DDR5 sideband)
+            rail: VDD_IO_1V0        # optional: the rail the host pulls to
+
+    A declaration without ``provided_by`` is rejected: the assumption must be
+    attributable, otherwise it would silently disable a safety check.
+    """
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise TypeError("external_pullups must be a list of {nets, provided_by} entries")
+    normalized: list[dict[str, Any]] = []
+    for index, item in enumerate(raw):
+        if not isinstance(item, dict):
+            raise TypeError(f"external_pullups[{index}] must be a mapping")
+        unknown = sorted(set(item) - _EXTERNAL_PULLUP_KEYS)
+        if unknown:
+            valid = ", ".join(sorted(_EXTERNAL_PULLUP_KEYS))
+            raise ValueError(f"external_pullups[{index}] has unknown key(s) {', '.join(unknown)}. Expected: {valid}")
+        nets_raw = item.get("nets")
+        if isinstance(nets_raw, str):
+            nets_raw = [nets_raw]
+        if not isinstance(nets_raw, list):
+            raise ValueError(f"external_pullups[{index}].nets must be a net name or a list of net names")
+        nets = [str(net).strip() for net in nets_raw]
+        if not nets or any(not net for net in nets):
+            raise ValueError(f"external_pullups[{index}].nets must name at least one non-empty net")
+        provided_by = str(item.get("provided_by") or "").strip()
+        if not provided_by:
+            raise ValueError(
+                f"external_pullups[{index}] must state provided_by (who supplies the pull-ups off-board)"
+            )
+        entry: dict[str, Any] = {"nets": nets, "provided_by": provided_by}
+        for optional in ("rail", "reference"):
+            value = str(item.get(optional) or "").strip()
+            if value:
+                entry[optional] = value
+        normalized.append(entry)
+    return normalized
+
+
+def external_pullup_nets(ir: "DesignIR | None") -> dict[str, dict[str, Any]]:
+    """Map each externally pulled-up net to its declaration."""
+    if ir is None:
+        return {}
+    result: dict[str, dict[str, Any]] = {}
+    for entry in getattr(ir, "external_pullups", None) or []:
+        for net in entry.get("nets", []):
+            result.setdefault(str(net), entry)
+    return result
 
 
 def _normalize_pcb_constraint(item: dict[str, Any]) -> dict[str, Any]:
@@ -416,8 +481,8 @@ def normalize_design_spec(spec: dict[str, Any]) -> DesignIR:
     from .preparser import extract_engine_spec
 
     operating_cases = copy.deepcopy(spec.get("operating_cases"))
-    # Hybrid specs nest the engine section; resolution settings authored at
-    # the top level must survive the extraction.
+    # Hybrid specs nest the engine section; resolution settings and off-board
+    # declarations authored at the top level must survive the extraction.
     outer = spec
     spec = extract_engine_spec(spec)
 
@@ -492,6 +557,7 @@ def normalize_design_spec(spec: dict[str, Any]) -> DesignIR:
             _normalize_pcb_constraint(item) for item in (spec.get("pcb_constraints") or []) if isinstance(item, dict)
         ],
         operating_cases=operating_cases,
+        external_pullups=_normalize_external_pullups(_outer_or_inner("external_pullups")),
         components_db=str(_outer_or_inner("components_db") or "").strip(),
         source_path=str(_outer_or_inner("_source_path") or "").strip(),
     )
@@ -536,6 +602,8 @@ def design_ir_to_spec(ir: DesignIR) -> dict[str, Any]:
     spec["power_domains"] = [_power_domain_to_spec(domain) for domain in ir.power_domains]
     spec["approved_overrides"] = [copy.deepcopy(item) for item in ir.approved_overrides]
     spec["pcb_constraints"] = [copy.deepcopy(item) for item in ir.pcb_constraints]
+    if ir.external_pullups:
+        spec["external_pullups"] = copy.deepcopy(ir.external_pullups)
     if ir.components_db:
         spec["components_db"] = ir.components_db
     if ir.operating_cases is not None:

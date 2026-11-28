@@ -38,6 +38,7 @@ from .design_ir import (
     DesignInterface,
     DesignIR,
     design_ir_to_spec,
+    external_pullup_nets,
     normalize_design_spec,
     semantic_diff,
 )
@@ -810,6 +811,61 @@ def _validate_component_resolution(
                     )
                 )
     return structural, implementation
+
+
+def _validate_external_pullups(compiled: CompiledDesign) -> list[ValidationMessage]:
+    """Check ``external_pullups`` declarations and report each assumption.
+
+    Declaring a net as pulled up off-board disables the on-board pull-up
+    check for it, so the declaration itself must be sound: the net has to
+    exist and must leave the board through a connector (otherwise nothing
+    off-board can reach it). Accepted declarations are reported at ``info``
+    level so the assumption stays visible in every validation report.
+    """
+    messages: list[ValidationMessage] = []
+    declared = external_pullup_nets(compiled.ir)
+    if not declared:
+        return messages
+    nets_by_ref: dict[str, set[str]] = {}
+    boundary_nets: set[str] = set()
+    for comp in compiled.components:
+        nets = {str(net) for net in comp.pin_nets.values() if net}
+        nets.update(str(net) for net in comp.power_pins.values() if net)
+        nets_by_ref.setdefault(comp.source_ref or comp.ref_prefix, set()).update(nets)
+        if _is_board_boundary(comp):
+            boundary_nets.update(nets)
+    all_nets = set().union(*nets_by_ref.values()) if nets_by_ref else set()
+    for net in sorted(declared):
+        entry = declared[net]
+        if net not in all_nets:
+            messages.append(ValidationMessage(
+                category="electrical", code="external-pullup-unknown-net", level="error", subject=net,
+                message=f"external_pullups names net '{net}', which no component in the design uses",
+                suggestion="Fix the net name or remove it from external_pullups.",
+            ))
+            continue
+        if net not in boundary_nets:
+            messages.append(ValidationMessage(
+                category="electrical", code="external-pullup-not-at-boundary", level="error", subject=net,
+                message=(
+                    f"external_pullups declares '{net}' as pulled up off-board, but no connector carries it "
+                    "off this board"
+                ),
+                suggestion="Route the net to a connector, or add on-board pull-ups instead of declaring them external.",
+            ))
+            continue
+        rail = f" to {entry['rail']}" if entry.get("rail") else ""
+        messages.append(ValidationMessage(
+            category="electrical", code="external-pullup-declared", level="info", subject=net,
+            message=f"Pull-up on '{net}' is provided off-board{rail} by: {entry['provided_by']}",
+            suggestion="Confirm the off-board pull-up value against the bus speed and capacitance of the final system.",
+        ))
+    return messages
+
+
+def _is_board_boundary(comp: ComponentDef) -> bool:
+    """Return True for parts that carry nets off the board (connectors, card edges)."""
+    return str(comp.category or "").lower() == "connector" or str(comp.ref_prefix or "").upper() == "J"
 
 
 def _validate_shared_net_interfaces(compiled: CompiledDesign) -> list[ValidationMessage]:
@@ -1832,7 +1888,10 @@ def validate_design(
             message=f"Invalid authored current cases: {exc}",
         ))
 
-    validator_results = list(run_validation_checks(compiled.components))
+    categories["electrical"].extend(_validate_external_pullups(compiled))
+    validator_results = list(
+        run_validation_checks(compiled.components, external_pullup_nets=external_pullup_nets(compiled.ir))
+    )
     for result in validator_results:
         for issue in result.issues:
             categories["electrical"].append(

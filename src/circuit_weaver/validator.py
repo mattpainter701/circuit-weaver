@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import asdict, dataclass, replace
 from hashlib import sha256
+from collections.abc import Iterable
 from typing import Final
 
 from . import calc
@@ -848,8 +849,16 @@ def _validate_enable_pins(components: list[ComponentDef]) -> list[ValidationIssu
     return issues
 
 
-def _validate_bus_completeness(components: list[ComponentDef]) -> list[ValidationIssue]:
-    """Check I2C buses have pull-ups, SPI has CS, UART has TX+RX paired."""
+def _validate_bus_completeness(
+    components: list[ComponentDef],
+    external_pullup_nets: frozenset[str] = frozenset(),
+) -> list[ValidationIssue]:
+    """Check I2C buses have pull-ups, SPI has CS, UART has TX+RX paired.
+
+    ``external_pullup_nets`` are nets the design spec declares as pulled up
+    off-board (``external_pullups``); the dispatcher validates and reports
+    each such declaration, so they are not flagged as missing here.
+    """
     issues = []
     net_map = _build_net_pin_map(components)
 
@@ -864,6 +873,8 @@ def _validate_bus_completeness(components: list[ComponentDef]) -> list[Validatio
     sda_nets = {net for net in net_map if _I2C_SDA_PATTERN.search(net)}
     i2c_signal_nets = scl_nets | sda_nets
     for net in sorted(i2c_signal_nets):
+        if net in external_pullup_nets:
+            continue
         if net not in strap_nets:
             # Check if any component has a strap that references this net
             has_pullup = False
@@ -1304,11 +1315,23 @@ _VALIDATION_CHECKS = (
 )
 
 
-def run_validation_checks(components: list[ComponentDef]) -> list[ValidationCheckResult]:
-    """Run all validation checks and return grouped per-check results."""
+def run_validation_checks(
+    components: list[ComponentDef],
+    *,
+    external_pullup_nets: Iterable[str] = (),
+) -> list[ValidationCheckResult]:
+    """Run all validation checks and return grouped per-check results.
+
+    ``external_pullup_nets`` carries the spec's ``external_pullups`` intent to
+    the bus-completeness check; every other check sees only the components.
+    """
+    external = frozenset(str(net) for net in external_pullup_nets)
     results = []
     for code, label, check in _VALIDATION_CHECKS:
-        issues = tuple(check(components))
+        if check is _validate_bus_completeness:
+            issues = tuple(check(components, external))
+        else:
+            issues = tuple(check(components))
         if not issues:
             status = "PASS"
         elif any(issue.is_confirmed_blocker for issue in issues):

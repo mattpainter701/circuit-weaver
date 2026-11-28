@@ -30,7 +30,7 @@ import re
 from dataclasses import dataclass, field
 
 from .component_db import ComponentDef
-from .design_ir import DesignBlock, DesignIR
+from .design_ir import DesignBlock, DesignIR, external_pullup_nets
 
 _logger = logging.getLogger(__name__)
 
@@ -562,11 +562,18 @@ def auto_repair_design(
     existing_types = _existing_template_types(ir)
     existing_i2c_pairs = _existing_i2c_bus_pairs(ir)
     reserved = _reserved_refs(ir)
+    # Nets the spec declares as pulled up off-board (e.g. by a host) must not
+    # receive synthesized on-board pull-ups: that would double the pull-up
+    # strength and fight the host's chosen value.
+    external = set(external_pullup_nets(ir))
+
+    def _covered(net: str) -> bool:
+        return net in external or _has_pullup_on(components, net)
 
     # --- I2C pull-ups ----------------------------------------------------
     if "i2c_bus" not in existing_types:
         for sda_net, scl_net, power_nets in _bus_pairs(components):
-            if _has_pullup_on(components, sda_net) and _has_pullup_on(components, scl_net):
+            if _covered(sda_net) and _covered(scl_net):
                 continue
             vdd = _pick_vdd_rail(power_nets)
             if not vdd:
@@ -601,7 +608,7 @@ def auto_repair_design(
         for sda_net, scl_net, power_nets in _bus_pairs(components):
             if (sda_net, scl_net) in existing_i2c_pairs:
                 continue
-            if _has_pullup_on(components, sda_net) and _has_pullup_on(components, scl_net):
+            if _covered(sda_net) and _covered(scl_net):
                 continue
             vdd = _pick_vdd_rail(power_nets)
             if not vdd:

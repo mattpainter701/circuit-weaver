@@ -2284,7 +2284,11 @@ def generate_from_components(
 
         validation_results = None
         if validate or readiness_gate:
-            validation_results = run_validation_checks(components)
+            from .design_ir import external_pullup_nets
+
+            validation_results = run_validation_checks(
+                components, external_pullup_nets=external_pullup_nets(compiled_ir)
+            )
         if validate:
             _report_validation_results(validation_results)
         if readiness_gate:

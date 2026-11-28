@@ -1022,6 +1022,7 @@ def resolve_project_spec(
             "presentation_profile",
             "components_db",
             "_source_path",
+            "external_pullups",
             "power_domains",
             "operating_cases",
         ):
