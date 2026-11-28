@@ -938,6 +938,33 @@ def _maybe_enrich_component(item: dict, comp: ComponentDef, parts_lookup) -> Non
     enrich_component(comp, data)
 
 
+def resolve_components_db_path(components_db: Any, source_path: Any = None) -> Path | None:
+    """Locate a design's project-local part registry.
+
+    A relative ``components_db`` resolves against the spec file's directory
+    first, then the current working directory (the historical behaviour, kept
+    for specs written relative to a repository root). Without an explicit
+    value, a ``components.json`` beside the spec is used when present.
+
+    Raises FileNotFoundError when a registry is declared but cannot be found.
+    """
+    declared = str(components_db or "").strip()
+    spec_dir = Path(str(source_path)).resolve().parent if source_path else None
+    if not declared:
+        if spec_dir is not None:
+            sibling = spec_dir / "components.json"
+            if sibling.is_file():
+                return sibling
+        return None
+    raw = Path(declared).expanduser()
+    candidates = [raw] if raw.is_absolute() else [p for p in ((spec_dir / raw) if spec_dir else None, Path.cwd() / raw) if p]
+    for candidate in candidates:
+        if candidate.is_file() or candidate.is_dir():
+            return candidate.resolve()
+    searched = ", ".join(str(c) for c in candidates)
+    raise FileNotFoundError(f"components_db '{declared}' was not found (searched: {searched})")
+
+
 def resolve_project_spec(
     spec: dict,
     subcircuit_reg: SubcircuitRegistry | None = None,
@@ -952,27 +979,20 @@ def resolve_project_spec(
         subcircuit_reg = get_default_registry()
     if component_reg is None:
         component_reg = BUILTIN_REGISTRY
-    # Load project-local component database (JSON) if specified or auto-detected
     # A design owns its verified parts in ``components.json`` next to the
-    # design spec.  The explicit ``components_db`` field remains available
-    # for shared registries, but projects should not need a global install or
-    # machine-specific KiCad setup to resolve approved components.
-    components_db = spec.get("components_db", "")
-    source_path = spec.get("_source_path")
-    if not components_db and source_path:
-        sibling_registry = Path(source_path).with_name("components.json")
-        if sibling_registry.is_file():
-            components_db = str(sibling_registry)
-    if components_db:
-        from pathlib import Path as _P
-
-        p = _P(str(components_db))
-        if p.is_file():
-            n = component_reg.load_json(str(p))
-            print(f"  Loaded {n} components from {p}")
-        elif p.is_dir():
-            n = component_reg.load_json_dir(str(p))
-            print(f"  Loaded {n} components from {p}/")
+    # design spec, or in the file/directory named by ``components_db``.
+    # Parts load into an overlay so they never leak into the shared builtin
+    # registry, and a declared-but-missing registry fails closed instead of
+    # silently turning every project part into a stub.
+    db_path = resolve_components_db_path(spec.get("components_db", ""), spec.get("_source_path"))
+    if db_path is not None:
+        component_reg = component_reg.overlay()
+        if db_path.is_dir():
+            n = component_reg.load_json_dir(str(db_path))
+            print(f"  Loaded {n} components from {db_path}/")
+        else:
+            n = component_reg.load_json(str(db_path))
+            print(f"  Loaded {n} components from {db_path}")
     if kicad_lib is None and use_kicad:
         kicad_lib = KiCadLibrary()
     if enrich_parts and parts_lookup is None:
@@ -1001,6 +1021,7 @@ def resolve_project_spec(
             "spec_version",
             "presentation_profile",
             "components_db",
+            "_source_path",
             "power_domains",
             "operating_cases",
         ):

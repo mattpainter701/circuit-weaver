@@ -27,6 +27,10 @@ _CANONICAL_KEYS = {
     "approved_overrides",
     "pcb_constraints",
 }
+# Spec keys that steer how parts are resolved rather than describing blocks.
+# ``_source_path`` is runtime-only: loaders record where the spec file lives so
+# relative ``components_db`` paths resolve against it. It is never serialized.
+_RESOLUTION_KEYS = ("components_db", "_source_path")
 _BLOCK_KINDS = {"template", "component"}
 _INTERFACE_DIRECTIONS = {"input", "output", "bidirectional", "passive"}
 _POWER_DIRECTIONS = {"source", "load", "bidirectional"}
@@ -243,6 +247,10 @@ class DesignIR:
     approved_overrides: list[dict[str, Any]] = field(default_factory=list)
     pcb_constraints: list[dict[str, Any]] = field(default_factory=list)
     operating_cases: dict[str, Any] | None = None
+    # Project-local part registry (as authored) and the spec file location
+    # used to resolve it. ``source_path`` is runtime-only.
+    components_db: str = ""
+    source_path: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return design_ir_to_spec(self)
@@ -388,7 +396,7 @@ def _normalize_block(raw: dict[str, Any], *, default_section: str, index: int) -
 def _normalize_legacy_blocks(spec: dict[str, Any]) -> list[DesignBlock]:
     blocks: list[DesignBlock] = []
     for section_key, items in spec.items():
-        if section_key in _METADATA_KEYS or section_key in _CANONICAL_KEYS:
+        if section_key in _METADATA_KEYS or section_key in _CANONICAL_KEYS or section_key in _RESOLUTION_KEYS:
             continue
         if not isinstance(items, list):
             continue
@@ -408,7 +416,15 @@ def normalize_design_spec(spec: dict[str, Any]) -> DesignIR:
     from .preparser import extract_engine_spec
 
     operating_cases = copy.deepcopy(spec.get("operating_cases"))
+    # Hybrid specs nest the engine section; resolution settings authored at
+    # the top level must survive the extraction.
+    outer = spec
     spec = extract_engine_spec(spec)
+
+    def _outer_or_inner(key: str) -> Any:
+        value = spec.get(key)
+        return outer.get(key) if value is None else value
+
     if operating_cases is None:
         operating_cases = copy.deepcopy(spec.get("operating_cases"))
 
@@ -476,6 +492,8 @@ def normalize_design_spec(spec: dict[str, Any]) -> DesignIR:
             _normalize_pcb_constraint(item) for item in (spec.get("pcb_constraints") or []) if isinstance(item, dict)
         ],
         operating_cases=operating_cases,
+        components_db=str(_outer_or_inner("components_db") or "").strip(),
+        source_path=str(_outer_or_inner("_source_path") or "").strip(),
     )
 
 
@@ -518,6 +536,8 @@ def design_ir_to_spec(ir: DesignIR) -> dict[str, Any]:
     spec["power_domains"] = [_power_domain_to_spec(domain) for domain in ir.power_domains]
     spec["approved_overrides"] = [copy.deepcopy(item) for item in ir.approved_overrides]
     spec["pcb_constraints"] = [copy.deepcopy(item) for item in ir.pcb_constraints]
+    if ir.components_db:
+        spec["components_db"] = ir.components_db
     if ir.operating_cases is not None:
         spec["operating_cases"] = copy.deepcopy(ir.operating_cases)
     return spec
@@ -566,6 +586,12 @@ def design_ir_to_engine_spec(ir: DesignIR) -> dict[str, Any]:
         spec["power_domains"] = [_power_domain_to_spec(domain) for domain in ir.power_domains]
     if ir.operating_cases is not None:
         spec["operating_cases"] = copy.deepcopy(ir.operating_cases)
+    # Resolution settings must reach resolve_project_spec(); dropping them made
+    # every project-local part resolve to a stub during validate/generate.
+    if ir.components_db:
+        spec["components_db"] = ir.components_db
+    if ir.source_path:
+        spec["_source_path"] = ir.source_path
     return spec
 
 

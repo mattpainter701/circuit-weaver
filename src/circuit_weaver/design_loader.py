@@ -14,6 +14,7 @@ Usage:
 from __future__ import annotations
 
 import copy
+import dataclasses
 import logging
 from dataclasses import dataclass, field
 from typing import Any
@@ -273,15 +274,13 @@ def _hydrate_ir_from_components(ir: DesignIR, components: list[ComponentDef]) ->
     for block in hydrated_blocks:
         all_interfaces.extend(block.interfaces)
 
-    return DesignIR(
-        metadata=copy.deepcopy(ir.metadata),
+    # dataclasses.replace keeps every other IR field (resolution settings,
+    # external_pullups, future additions) instead of silently dropping it.
+    return dataclasses.replace(
+        copy.deepcopy(ir),
         blocks=hydrated_blocks,
         interfaces=all_interfaces,
-        power_domains=copy.deepcopy(ir.power_domains),
-        approved_overrides=copy.deepcopy(ir.approved_overrides),
-        pcb_constraints=copy.deepcopy(ir.pcb_constraints),
-        operating_cases=copy.deepcopy(ir.operating_cases),
-    )
+)
 
 
 def compile_design_ir(

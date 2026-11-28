@@ -24,6 +24,7 @@ in the design.
 from __future__ import annotations
 
 import copy
+import dataclasses
 import logging
 import re
 from dataclasses import dataclass, field
@@ -658,14 +659,10 @@ def auto_repair_design(
     for block in patched_blocks:
         all_interfaces.extend(block.interfaces)
 
-    patched = DesignIR(
-        metadata=dict(ir.metadata),
+    patched = dataclasses.replace(
+        copy.deepcopy(ir),
         blocks=patched_blocks,
         interfaces=all_interfaces,
-        power_domains=list(ir.power_domains),
-        approved_overrides=list(ir.approved_overrides),
-        pcb_constraints=list(ir.pcb_constraints),
-        operating_cases=copy.deepcopy(ir.operating_cases),
     )
     return patched, component_repairs, actions
 

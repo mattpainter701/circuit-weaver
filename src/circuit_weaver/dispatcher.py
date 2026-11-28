@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import copy
+import dataclasses
 import hashlib
 import io
 import json
@@ -546,15 +547,13 @@ def _hydrate_ir_from_components(ir: DesignIR, components: list[ComponentDef]) ->
     for block in hydrated_blocks:
         all_interfaces.extend(block.interfaces)
 
-    return DesignIR(
-        metadata=copy.deepcopy(ir.metadata),
+    # dataclasses.replace keeps every other IR field (resolution settings,
+    # external_pullups, future additions) instead of silently dropping it.
+    return dataclasses.replace(
+        copy.deepcopy(ir),
         blocks=hydrated_blocks,
         interfaces=all_interfaces,
-        power_domains=copy.deepcopy(ir.power_domains),
-        approved_overrides=copy.deepcopy(ir.approved_overrides),
-        pcb_constraints=copy.deepcopy(ir.pcb_constraints),
-        operating_cases=copy.deepcopy(ir.operating_cases),
-    )
+)
 
 
 def _is_explicit_inferred_passive(block: DesignBlock) -> bool:
@@ -3676,14 +3675,23 @@ def _simple_yaml_dump(value: Any, indent: int = 0) -> str:
 def spec_to_yaml_text(spec: dict[str, Any]) -> str:
     import yaml
 
-    return yaml.safe_dump(spec, sort_keys=False, allow_unicode=False)
+    # Runtime-only keys (``_source_path``) describe where a spec was loaded
+    # from; they are never part of an authored or canonical spec on disk.
+    public = {key: value for key, value in spec.items() if not str(key).startswith("_")}
+    return yaml.safe_dump(public, sort_keys=False, allow_unicode=False)
 
 
 def _load_spec_file(path: str | Path) -> dict[str, Any]:
     path = Path(path)
     if path.suffix.lower() == ".json":
-        return json.loads(path.read_text(encoding="utf-8"))
-    return _parse_yaml(path)
+        spec = json.loads(path.read_text(encoding="utf-8"))
+    else:
+        spec = _parse_yaml(path)
+    if isinstance(spec, dict):
+        # Lets a relative ``components_db`` (or a sibling components.json)
+        # resolve against the spec's own directory rather than the caller's cwd.
+        spec.setdefault("_source_path", str(path.resolve()))
+    return spec
 
 
 def _load_patch_file(path: str | Path) -> dict[str, Any]:
