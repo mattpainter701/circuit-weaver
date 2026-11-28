@@ -1,0 +1,168 @@
+# Heddle 3: reference for unmodified Hugging Face models
+
+The product goal is a model-neutral accelerator card: the user flashes any
+language model of up to about 16 billion parameters and the card appears as an
+Ollama-style target at 100 tokens per second or better. No model is retrained
+for it.
+
+This directory is the first step: a plain reference that reads a model file
+exactly as published and computes what llama.cpp computes. It is the
+specification a chip will be checked against. It is software only. No
+hardware exists for it yet.
+
+[Heddle 2](../heddle2/README.md) proved the method on a toy: a written
+contract, an exact reference, and an engine checked against it. Its
+instruction set runs only a custom ternary model, so it cannot serve this
+goal as it stands.
+
+## What is verified
+
+Measured on one machine with an RTX 5070, Ollama 0.40.17, and the official
+`Qwen/Qwen2.5-0.5B-Instruct-GGUF` files pulled from Hugging Face. The
+reference read the same files Ollama loaded.
+
+| Check | Result |
+|---|---|
+| Weight decoding | Bit-identical to the official `gguf` package on all 630,167,424 values of each file, covering the Q4_K, Q6_K, Q5_0, Q8_0 and F32 encodings |
+| Tokenizer | 16 texts, 5,097 tokens identical to the Hugging Face tokenizer, and decoded back exactly |
+| Prompt token counts | Equal to Ollama's on all 6 prompts |
+| Forward pass | Agrees with Ollama as closely as Ollama's two backends agree with each other (table below) |
+
+Ollama generated up to 24 tokens greedily for each of 6 prompts, with every
+sampling adjustment off, and reported log-probabilities. The reference was fed
+the same tokens. "Gap" is the absolute difference in the log-probability of
+the token Ollama chose, in nats. Ollama's two backends can be compared only
+until their texts part ways, which is why those rows cover fewer positions.
+
+| File | Compared | Same top choice | Mean gap | Worst gap |
+|---|---|---:|---:|---:|
+| Q4_K_M | reference vs Ollama on the GPU | 128 of 131 | 0.015 | 0.14 |
+| Q4_K_M | reference vs Ollama on the CPU | 129 of 131 | 0.021 | 0.16 |
+| Q4_K_M | Ollama GPU vs Ollama CPU | 109 positions comparable | 0.022 | 0.12 |
+| Q8_0 | reference vs Ollama on the GPU | 129 of 131 | 0.018 | 0.20 |
+| Q8_0 | reference vs Ollama on the CPU | 129 of 131 | 0.017 | 0.15 |
+| Q8_0 | Ollama GPU vs Ollama CPU | 121 positions comparable | 0.018 | 0.10 |
+
+What this shows, and what it does not:
+
+- The reference is not bit-identical to llama.cpp, and nothing can be:
+  llama.cpp's own GPU and CPU runs of one file differ from each other by the
+  same amount.
+- Where the reference's top choice differed, its two candidates were within
+  0.11 nats of each other.
+- Among the ten most likely alternatives per position the worst gap was about
+  0.6, on unlikely tokens.
+- The cause of the remaining gap was not isolated. Storing keys and values in
+  half precision, as llama.cpp does by default, and rounding activations to
+  8 bits in blocks of 32 were each tried; neither closed it.
+
+A chip therefore cannot be accepted by comparing it with llama.cpp bit for
+bit. Its exact contract has to be an integer machine of our own, held to the
+float reference within a stated tolerance. That machine is the next piece of
+work.
+
+## What a chip must read per token
+
+`budget.py` reads a file's tensor table and adds up the bytes a single token
+touches. Every weight matrix is read once per token.
+
+| File | Weights read | Bits per weight | Read per token | Needed for 100 tokens/s |
+|---|---:|---:|---:|---:|
+| Qwen2.5 0.5B, labelled Q4_K_M | 0.49 billion | 6.35 | 0.39 GB | 39 GB/s |
+| Qwen2.5 0.5B, Q8_0 | 0.49 billion | 8.50 | 0.53 GB | 53 GB/s |
+| Qwen2.5 Coder 7B, Q4_K_M | 7.07 billion | 4.95 | 4.37 GB | 437 GB/s |
+| Qwen2.5 Coder 14B, Q4_K_M | 13.99 billion | 4.89 | 8.54 GB | 854 GB/s |
+
+- Measured on the same card, the 7B file ran at 119 tokens per second and the
+  14B file at 62 with a 2,048-token context. Multiplied by the bytes above,
+  both come to about 525 GB/s. Generation speed on this card is set by how
+  fast it reads weights.
+- A 16-billion-weight file at 4.89 bits per weight is about 9.8 GB per token,
+  so 100 tokens per second needs about 980 GB/s. That is 1.9 times what this
+  card delivers. This figure is derived, not measured.
+- The label on a file does not fix its encodings. The 0.5B "Q4_K_M" file
+  stores most matrices as Q5_0, so it costs 6.35 bits per weight.
+
+## How wide the chip's numbers must be
+
+`formats.py` models an integer datapath: before every weight matrix the input
+vector is rounded to signed integers. It scored 400 tokens of text on the
+Q4_K_M file. This is a model of the arithmetic, not an integer machine.
+
+| Activations | Bits per token | Same top choice as float | Mean divergence (nats) |
+|---|---:|---:|---:|
+| float32 | 5.496 | | |
+| 16-bit, one scale per vector | 5.496 | 399 of 399 | 0.0000016 |
+| 12-bit, one scale per vector | 5.498 | 396 of 399 | 0.00012 |
+| 8-bit, one scale per 32 values | 5.502 | 390 of 399 | 0.0019 |
+| 8-bit, one scale per vector | 5.643 | 343 of 399 | 0.067 |
+| 6-bit, one scale per vector | 6.259 | 247 of 399 | 0.51 |
+
+Sixteen-bit activations with one scale per vector left every top choice
+unchanged on this text. That is the starting point for the chip's datapath:
+weights stay in their file encoding, and each block reduces to integer sums.
+One model and one passage is thin evidence; larger models may behave
+differently.
+
+## Use
+
+The reference needs NumPy and `regex`. The comparison also needs a running
+Ollama server with the model pulled.
+
+```sh
+ollama pull hf.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF:Q4_K_M
+python asic/heddle3/verify.py hf.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF:Q4_K_M
+python asic/heddle3/verify.py hf.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF:Q4_K_M --noise-floor
+python asic/heddle3/budget.py <file.gguf>
+python asic/heddle3/formats.py <file.gguf> <text-file>
+python asic/heddle3/test_heddle3.py
+```
+
+`verify.py` finds the file through Ollama's API and names the device on every
+request. Left unset, Ollama reuses whichever copy of the model is already
+loaded, which silently turns a GPU comparison into a CPU one.
+
+| File | Contents |
+|---|---|
+| `reader.py` | GGUF parser and weight decoders for F32, F16, Q4_0, Q5_0, Q8_0, Q4_K, Q5_K and Q6_K |
+| `tokenizer.py` | Byte-pair tokenizer built from the vocabulary inside the file |
+| `model.py` | Float32 forward pass with a key/value cache and the integer-datapath model |
+| `verify.py`, `budget.py`, `formats.py` | The three measurements above |
+| `test_heddle3.py` | Offline tests: every decoder against a value-by-value transcription of its definition, file round trip, the cached forward pass against an independent whole-sequence computation, and refusals |
+
+## Limits
+
+- One architecture family is accepted, `qwen2`, and one model was compared
+  with Ollama. Llama, Mistral, Gemma and others are refused until each is
+  added and checked.
+- Q5_K, Q4_0 and F16 decoding is covered by the offline tests only; no real
+  file using them was read.
+- The 7B and 14B files were sized, not run: the NumPy reference needs four
+  bytes per weight in memory.
+- Chat templates, sampling, stop conditions and context shifting are the
+  host's job and are not modelled.
+- No integer machine, engine, memory system or driver exists for this target.
+  The Heddle 2 engine does not run these models.
+
+## What reaching the product target takes
+
+- **Memory.** The model is stored in flash on the card and copied at power-up
+  into high-bandwidth DRAM, where it runs. Flash is far too slow to read a
+  whole model 100 times a second. Sixteen billion weights need 16 to 24 GB of
+  DRAM read at about 1 TB/s.
+- **Process.** Memory of that kind needs interfaces no open shuttle offers, so
+  the chip is an advanced-node design. The shuttle work stays a proof of
+  method.
+- **Software.** Ollama runs models through llama.cpp. A device that
+  implements a llama.cpp backend would appear in Ollama without changes to
+  Ollama.
+
+## Next steps
+
+1. An integer machine for these files: 16-bit activations, weights in their
+   file encodings, every operation exactly defined, held to this reference
+   within a stated tolerance. It plays the part `vm.py` plays in Heddle 2.
+2. More architectures, and a GPU-backed copy of the reference so 7B and 14B
+   files can be compared with Ollama directly.
+3. An engine and memory-system design sized from the read-rate table.
+4. A llama.cpp backend running against a software model of the chip.

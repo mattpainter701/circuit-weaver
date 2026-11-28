@@ -23,6 +23,9 @@ base to build on.
 
 Nothing here has been placed, routed or fabricated.
 
+The engine runs only models built for its own ternary format. Running
+published models unchanged is the job of [Heddle 3](../heddle3/README.md).
+
 ## How a model gets burned in
 
 The engine reads its program and weights through two plain memory ports. What

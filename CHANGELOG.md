@@ -5,6 +5,7 @@
 ### Added
 
 - Generate text with Heddle, an experimental Tiny Tapeout tile whose character language model is hardwired as logic, and check that logic bit for bit against its integer reference. [Heddle](asic/heddle/README.md)
+- Read an unmodified Hugging Face GGUF model with the Heddle 3 reference, compare its predictions with a running Ollama server, and size the memory a chip must read per token. [Heddle 3](asic/heddle3/README.md)
 - Run a ternary-weight transformer on the Heddle 2 base, a model-independent engine that executes a model image from a writable weight store, and check the engine against its reference machine in RTL and gates. [Heddle 2](asic/heddle2/README.md)
 - Size a 16-billion-parameter hardwired model against the tile's measurements, and validate a PCI Express x1 host card for the tile. [Sizing study](asic/heddle/scaling.md) · [Host card](asic/heddle/card/README.md)
 
