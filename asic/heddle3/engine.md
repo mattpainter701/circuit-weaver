@@ -89,9 +89,9 @@ departs from the order `machine.py` is written in. The results are identical
 | Vocabulary scores | On-chip memory or streamed to the host | 0.6 MB [counted] |
 
 Weights stay in file format, so flashing a model is a copy with a table of
-where each matrix starts. Weights and a full context fit in the 12 GB the
-[card architecture](../card8b/architecture.md) proposes, with about 5 GB
-spare. How blocks are spread across the six memory devices is not designed.
+where each matrix starts. Weights and a full context fit in the 16 GB the
+[card architecture](../card8b/architecture.md) proposes, with about 9 GB
+spare. How blocks are spread across the eight memory devices is not designed.
 
 ## Work per token
 
@@ -113,8 +113,8 @@ products.
 The timing model adds four phases per token: weight streaming (the slower of
 memory and multipliers), attention (the slower of context reads and
 multipliers), the float datapath, and the running totals of float sums. It assumes a
-250 MHz clock, memory read at its full raw rate of 672 GB/s whenever weights
-are streaming, and float addition in two cycles [assumed]. It leaves out
+250 MHz clock, memory read at its full raw rate of 512 GB/s (eight GDDR6
+devices at 16 Gbps, the chosen memory) whenever weights are streaming, and float addition in two cycles [assumed]. It leaves out
 pipeline start-up, control, and memory protocol overhead. Treat its speeds as
 upper bounds.
 
@@ -123,41 +123,45 @@ Tokens per second, Qwen2.5 Coder 7B (7.07 billion weights), Q4_K_M [model]:
 | Design | Empty context | 2,048 | 8,192 | 32,768 |
 |---|---:|---:|---:|---:|
 | 3,200 multipliers, 32 float lanes | 106 | 86 | 55 | 22 |
-| 6,400 multipliers, 64 float lanes | 147 | 126 | 89 | 41 |
-| **12,800 multipliers, 128 float lanes** | **149** | **138** | **112** | **64** |
-| Same, memory at 768 GB/s | 170 | 155 | 123 | 68 |
+| 6,400 multipliers, 64 float lanes | 113 | 100 | 75 | 37 |
+| **12,800 multipliers, 128 float lanes** | **115** | **108** | **91** | **57** |
+| Same, memory at 640 GB/s (GDDR6 at 20 Gbps) | 143 | 132 | 108 | 63 |
+| Same, memory at 672 GB/s (six GDDR7 at 28 Gbps) | 149 | 138 | 112 | 64 |
 
 Where one token's time goes in the proposed design [model]:
 
 | Tokens remembered | Weights | Attention | Float | Sums | Total |
 |---:|---:|---:|---:|---:|---:|
-| 1 | 6.50 ms | 0.00 | 0.07 | 0.12 | 6.69 ms |
-| 2,048 | 6.50 ms | 0.26 | 0.27 | 0.21 | 7.25 ms |
-| 32,768 | 6.50 ms | 4.11 | 3.28 | 1.72 | 15.62 ms |
+| 1 | 8.53 ms | 0.00 | 0.07 | 0.12 | 8.72 ms |
+| 2,048 | 8.53 ms | 0.26 | 0.27 | 0.21 | 9.28 ms |
+| 32,768 | 8.53 ms | 4.11 | 3.28 | 1.72 | 17.65 ms |
 
 ## Findings
 
 1. **3,200 multipliers is not enough.** The card architecture derived that
    figure from average demand. Work is serial, and the multipliers sit idle
    while anything else runs, so at 3,200 they, not the memory, set the weight
-   phase: 86 tokens/s at 2,048 tokens. From 6,400 up, memory sets it.
+   phase: 86 tokens/s at 2,048 tokens. From about 3,300 up, memory sets it,
+   and further multipliers only speed up attention at long contexts.
 2. **How float sums are ordered matters.** The specification first required
    sums to run from the first element to the last. Each addition then waits
    for the one before, and 57 normalizations of 3,584 values took 1.63 ms of
    every token, a fifth of the time. Rule 2 of `machine.py` now keeps 32
-   running totals that advance side by side. That cut the sums to 0.12 ms and
-   raised the proposed design from 110 to 138 tokens/s at 2,048 tokens. The
+   running totals that advance side by side. That cut the sums to 0.12 ms,
+   worth about a fifth more speed at short contexts. The
    comparison with Ollama was re-run after the change; see the
    [README](README.md).
-3. **The 100 tokens/s target is met at short contexts and lost at long ones.**
-   An 8-billion-weight file scales the weight phase to about 7.4 ms, giving
-   roughly 123 tokens/s at 2,048 tokens [model, scaled from the 7B file].
-   Speed falls as the context fills, as it does on a GPU: 64 tokens/s at
+3. **With GDDR6 the 100 tokens/s target is met for the 7B file and just
+   missed for a full 8B file.** The 7B file (7.07 billion weights) reaches
+   108 tokens/s at 2,048 tokens. An 8-billion-weight file scales the weight
+   phase to about 9.7 ms, giving roughly 96 [model, scaled from the 7B file].
+   Speed falls as the context fills, as it does on a GPU: 57 tokens/s at
    32,768 tokens for the 7B file.
 4. **The memory has to be read at close to its raw rate.** The weight phase
-   alone is 73% of a 10 ms token for an 8B file. The RTX 5070 reached 78%
-   overall on the same memory. Protocol overhead at 28 Gbps eats directly
-   into the margin above.
+   is over 90% of the token at short contexts, so any protocol overhead
+   comes straight off the speeds above. Faster GDDR6 grades help directly:
+   20 Gbps would give 132 tokens/s on the 7B file, if an interface design
+   for that rate exists on the chosen process.
 
 ## Limits
 

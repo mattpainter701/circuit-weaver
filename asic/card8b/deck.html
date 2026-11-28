@@ -70,9 +70,9 @@ svg .a { stroke:var(--accent); stroke-width:2; fill:none; } svg .m { fill:var(--
   <h2>One engine, sized by model capacity</h2>
   <table>
     <tr><th>Tier</th><th class="n">Weights in memory</th><th class="n">Read rate for 100 tokens/s</th><th>Memory</th></tr>
-    <tr><td>4B</td><td class="n">2.5 GB</td><td class="n">245 GB/s</td><td>3 GDDR7 devices</td></tr>
-    <tr><td><strong>8B, first</strong></td><td class="n">4.9 GB</td><td class="n">490 GB/s</td><td>6 GDDR7 devices, 12 GB</td></tr>
-    <tr><td>16B</td><td class="n">9.8 GB</td><td class="n">980 GB/s</td><td>10-12 GDDR7 devices</td></tr>
+    <tr><td>4B</td><td class="n">2.5 GB</td><td class="n">245 GB/s</td><td>4 GDDR6 devices</td></tr>
+    <tr><td><strong>8B, first</strong></td><td class="n">4.9 GB</td><td class="n">490 GB/s</td><td>8 GDDR6 devices, 16 GB (512 GB/s)</td></tr>
+    <tr><td>16B</td><td class="n">9.8 GB</td><td class="n">980 GB/s</td><td>faster memory or two memory groups</td></tr>
   </table>
   <p class="cap">Derived from 4.9 bits per weight, measured on real Q4_K_M files. The 8B tier comes first because the RTX 5070 is a direct benchmark for it.</p>
 </section>
@@ -86,8 +86,8 @@ svg .a { stroke:var(--accent); stroke-width:2; fill:none; } svg .m { fill:var(--
     <rect class="b" x="250" y="120" width="110" height="80" rx="6"/><text x="305" y="165" text-anchor="middle">PCIe</text>
     <rect class="b" x="390" y="80" width="140" height="70" rx="6"/><text x="460" y="110" text-anchor="middle">Control</text><text class="m" x="460" y="130" text-anchor="middle">loader, sampler</text>
     <rect class="b" x="390" y="180" width="140" height="80" rx="6"/><text x="460" y="212" text-anchor="middle">Engine</text><text class="m" x="460" y="232" text-anchor="middle">integer lanes</text>
-    <rect class="b" x="560" y="120" width="130" height="120" rx="6"/><text x="625" y="172" text-anchor="middle">6 memory</text><text x="625" y="192" text-anchor="middle">interfaces</text>
-    <rect class="b" x="780" y="120" width="180" height="120" rx="6"/><text x="870" y="165" text-anchor="middle">6 x GDDR7</text><text class="m" x="870" y="187" text-anchor="middle">12 GB, runs the model</text>
+    <rect class="b" x="560" y="120" width="130" height="120" rx="6"/><text x="625" y="172" text-anchor="middle">8 memory</text><text x="625" y="192" text-anchor="middle">interfaces</text>
+    <rect class="b" x="780" y="120" width="180" height="120" rx="6"/><text x="870" y="165" text-anchor="middle">8 x GDDR6</text><text class="m" x="870" y="187" text-anchor="middle">16 GB, runs the model</text>
     <rect class="b" x="780" y="30" width="180" height="60" rx="6"/><text x="870" y="57" text-anchor="middle">Flash</text><text class="m" x="870" y="76" text-anchor="middle">stores the model</text>
     <path class="a" d="M160 160H250M360 160H390M360 150 390 120M530 220H560M690 180H780M530 100 780 62"/>
     <text class="m" x="205" y="150" text-anchor="middle">x4</text><text class="m" x="735" y="170" text-anchor="middle">~700 GB/s</text><text class="m" x="650" y="70" text-anchor="middle">at power-up</text>
@@ -108,16 +108,16 @@ svg .a { stroke:var(--accent); stroke-width:2; fill:none; } svg .m { fill:var(--
 
 <section class="slide">
   <div class="kicker">Honest comparison</div>
-  <h2>Same speed and memory as a GPU. Less of everything else.</h2>
+  <h2>Close to GPU speed on one job. Less of everything else.</h2>
   <table>
     <tr><th></th><th>8B card</th><th>RTX 5070</th></tr>
-    <tr><td>Speed on an 8B model</td><td>about 100-120 tokens/s <span class="tag">target</span></td><td>119 tokens/s <span class="tag">measured, 7B</span></td></tr>
-    <tr><td>Memory</td><td>12 GB GDDR7</td><td>12 GB GDDR7</td></tr>
-    <tr><td>Board power</td><td class="warn">45-70 W <span class="tag">estimate, unverified</span></td><td>250 W</td></tr>
+    <tr><td>Speed on an 8B model</td><td>about 96-108 tokens/s <span class="tag">model, upper bound</span></td><td>119 tokens/s <span class="tag">measured, 7B</span></td></tr>
+    <tr><td>Memory</td><td>16 GB GDDR6</td><td>12 GB GDDR7</td></tr>
+    <tr><td>Board power</td><td class="warn">27-48 W <span class="tag">estimate, unverified</span></td><td>250 W</td></tr>
     <tr><td>Power cable, size</td><td>none; single slot</td><td>required; two slots or more</td></tr>
     <tr><td>Does</td><td>language models up to 8B</td><td>everything</td></tr>
   </table>
-  <p class="cap">The card does not save on memory, which is a large part of the cost. The power figure must be replaced with datasheet numbers before it is quoted.</p>
+  <p class="cap">The card does not save on memory, which is about two thirds of its build cost. The power figure must be replaced with datasheet numbers before it is quoted.</p>
 </section>
 
 <section class="slide">

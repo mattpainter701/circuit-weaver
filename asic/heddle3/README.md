@@ -121,13 +121,13 @@ file's header alone, which is how the 7B and 14B files were sized. It is a
 model, not RTL.
 
 Tokens per second for Qwen2.5 Coder 7B from its first-order timing model,
-which assumes a 250 MHz clock and memory read at its raw 672 GB/s. These are
-upper bounds:
+which assumes a 250 MHz clock and memory read at its raw 512 GB/s (eight
+GDDR6 devices, the chosen memory). These are upper bounds:
 
 | Design | Empty context | 2,048 tokens | 32,768 tokens |
 |---|---:|---:|---:|
 | 3,200 multipliers, 32 float lanes | 106 | 86 | 22 |
-| 12,800 multipliers, 128 float lanes | 149 | 138 | 64 |
+| 12,800 multipliers, 128 float lanes | 115 | 108 | 57 |
 
 - 3,200 multipliers, the earlier estimate, is too few. Work is serial, so
   units must be sized for their own phase, not for average demand.

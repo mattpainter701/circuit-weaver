@@ -16,9 +16,10 @@ engineering guess that needs a datasheet or a design study).
 |---|---|---|
 | Model size | up to 8 billion weights, unmodified GGUF files | product decision |
 | Formats | Q4_K_M and Q8_0 files | product decision |
-| Speed | 100 tokens/s generation at Q4_K_M, at a 2,048-token context | product decision; context from the engine model |
+| Speed | 100 tokens/s generation at Q4_K_M, at a 2,048-token context. The model gives 108 for a 7.07-billion-weight file and about 96 for a full 8 billion | product decision; figures from the engine model, upper bounds |
 | Host | PCIe card, llama.cpp backend, shows up in Ollama | product decision |
 | Power | slot power only, no auxiliary cable (75 W limit) | proposed here [cited limit] |
+| Memory | GDDR6, with the chip on a 12 nm-class process | decided 2026-11-28 on cost and supply; see [cost](cost.md) |
 
 ## The benchmark to beat
 
@@ -46,9 +47,11 @@ is set by reading weights, not by arithmetic.
 | Raw memory rate needed at 78% efficiency | 630 GB/s | 1,090 GB/s | [derived] |
 | Weight memory | 4.9 GB | 8.5 GB | [derived] |
 
-Consequence: the Q4_K_M target fits a 5070-class memory system. A Q8_0 file of
-8B weights fits in memory but would run at roughly 55 to 70 tokens/s on it
-[derived]. The 100 tokens/s promise should be stated for Q4_K_M.
+Consequence: these rates are what a full-speed design needs. The chosen
+GDDR6 memory delivers 512 GB/s raw, so the card sits at or just under the
+Q4_K_M target and well under it for Q8_0 (about 55 tokens/s [derived]). The
+100 tokens/s promise should be stated for Q4_K_M files of about 7 billion
+weights.
 
 ## Block diagram
 
@@ -59,9 +62,9 @@ flowchart LR
         Bridge --> Control[Control: image loader, sequencer, sampler]
         Control --> Engine[Engine: integer dot-product lanes, 16-bit activations]
         Engine <--> Act[On-chip activation and scratch memory]
-        Engine <--> PHY[Six GDDR7 interfaces]
+        Engine <--> PHY[Eight GDDR6 interfaces]
     end
-    PHY <--> DRAM[6 x 16 Gb GDDR7: weights and context cache, 12 GB]
+    PHY <--> DRAM[8 x 16 Gb GDDR6: weights and context cache, 16 GB]
     Control <-->|at power-up| Flash[NVMe or UFS flash, 16-32 GB: model image]
     Slot[75 W from the slot] --> Power[Power stages] --> Chip
     Power --> DRAM
@@ -69,25 +72,29 @@ flowchart LR
 
 ## Design decisions
 
-### Memory: six 16 Gb GDDR7 devices, 12 GB
+### Memory: eight 16 Gb GDDR6 devices, 16 GB
 
 | Option | Capacity | Raw rate | Assessment |
 |---|---:|---:|---|
-| 8 × GDDR6 at 16 Gbps | 16 GB | 512 GB/s [derived] | Below the 630 GB/s needed |
-| 6 × GDDR7 at 28-32 Gbps | 12 GB | 672-768 GB/s [cited/derived] | **Chosen.** Meets Q4_K_M with margin |
-| 8 × GDDR7 at 32 Gbps | 16 GB | 1,024 GB/s [cited] | Meets Q8_0 as well; reserve for a "Pro" variant and the 16B tier |
+| 8 × GDDR6 at 16 Gbps | 16 GB | 512 GB/s [derived] | **Chosen.** Interface designs exist on 12 nm; the memory has a spot market |
+| 8 × GDDR6 at 20 Gbps | 16 GB | 640 GB/s [derived] | Same card, faster parts. Needs an interface design at that rate on the chosen process; not confirmed |
+| 6 × GDDR7 at 28-32 Gbps | 12 GB | 672-768 GB/s [cited/derived] | Faster, but interface designs are listed only on 5 nm-class processes and the memory is supply-constrained |
 | LPDDR5X, HBM | | | LPDDR is too slow per pin count; HBM needs advanced packaging and is priced for data centres [estimate] |
 
-- GDDR7 runs 32 Gbps per pin with three-level signalling; 16 Gb is the
-  first-generation density [cited].
-- 12 GB holds 4.9 GB of Q4_K_M weights plus several gigabytes of context
-  cache, or 8.5 GB of Q8_0 weights with a shorter context [derived].
-- This is the same memory the RTX 5070 carries. The card does not save on
-  memory. It saves on everything around it.
+- GDDR7 was the first proposal. It was dropped on 2026-11-28: it forces a
+  5 nm-class chip at roughly twice the programme cost, and no distributor
+  had stock. The [cost estimate](cost.md) has the comparison.
+- 16 GB holds 4.9 GB of Q4_K_M weights plus a full context cache with about
+  9 GB spare, or 8.5 GB of Q8_0 weights [derived].
+- The spare capacity lets the same card load a 14-billion-weight Q4_K_M file
+  (8.5 GB) at about 54 tokens/s [model]. Capacity is no longer what limits
+  the tier; read rate is.
+- An RTX 5070 reads its memory about 30% faster. This card does not beat it
+  on speed. It competes on power, size and price.
 
 ### Model storage: flash on the card, copied to DRAM at power-up
 
-Flash keeps the model across power-off. No flash can be read at 490 GB/s, so
+Flash keeps the model across power-off. No flash can be read at 500 GB/s, so
 the engine runs from DRAM. Copying 5 to 9 GB from NVMe-class flash takes a few
 seconds [estimate]. Flashing a new model is a file write from the host.
 
@@ -99,16 +106,17 @@ seconds [estimate]. Flashing a new model is a file write from the host.
 - Average demand is not enough. Work is serial, so the multipliers must keep
   pace with the memory while weights stream. The [engine
   model](../heddle3/engine.md) puts 3,200 multipliers at 86 tokens/s on the
-  7B file and proposes 12,800 with a 128-wide float datapath: 138 tokens/s at
-  a 2,048-token context, about 123 for a full 8B file [model, upper bound].
-- Speed falls as the context fills: 64 tokens/s at 32,768 tokens in the same
+  7B file and proposes 12,800 with a 128-wide float datapath: 108 tokens/s at
+  a 2,048-token context, about 96 for a full 8B file [model, upper bound].
+- Speed falls as the context fills: 57 tokens/s at 32,768 tokens in the same
   model. Attention work grows with the context, as on a GPU.
 - Sixteen-bit activations with one scale per vector, multiplied in exact
   integers, matched Ollama at 130 of 130 positions on a 7B model [measured,
   Heddle 3]. Twelve bits also held on that test.
-- The logic for this is small by modern standards [estimate]. The chip's size
-  and cost are set by the six memory interfaces and the PCIe interface, which
-  are licensed high-speed analog blocks.
+- The logic for this is small: about 50 million gates, 10 to 13 mm² at
+  12 nm [estimate]. The chip's size and cost are set by the eight memory
+  interfaces and the PCIe interface, which are licensed high-speed analog
+  blocks.
 - Prompt processing can read each weight once for many tokens. More lanes buy
   prompt speed directly; the lane count is the main compute parameter to
   settle in the design study.
@@ -123,7 +131,7 @@ uses, so Ollama needs no changes [design intent, unbuilt].
 
 | Item | 8B card | RTX 5070 |
 |---|---:|---:|
-| Board power | 45-70 W [estimate] | 250 W [cited] |
+| Board power | 27-48 W [estimate] | 250 W [cited] |
 | Auxiliary power cable | none (slot limit 75 W [cited]) | required |
 | Size | single slot, half length [estimate] | two slots or more |
 
@@ -135,11 +143,11 @@ datasheet figures before anyone quotes it.
 
 | | Dedicated 8B card | Mid-range GPU |
 |---|---|---|
-| Memory cost | the same | the same |
+| Memory cost | similar; 16 GB of GDDR6 | 12 GB of GDDR7 |
 | Power, cooling, size, weight | much lower, if the estimate holds | high |
 | Chip | small logic, interface-limited | large general-purpose die |
 | Flexibility | language models up to its tier only | everything |
-| Speed on 8B | about the same; set by the same memory | 119 tokens/s measured |
+| Speed on 7-8B | about 96 to 108 tokens/s [model, upper bound] | 119 tokens/s measured |
 | Up-front cost | a chip development programme | none to the buyer |
 
 The honest pitch is not "faster than a GPU". It is "GPU-class speed for one
@@ -152,25 +160,25 @@ per weight]. The engine and software are the same across tiers.
 
 | Tier | Weights | Read rate at 100 tokens/s | Memory system |
 |---|---:|---:|---|
-| 4B | 2.5 GB | 245 GB/s | 3 × GDDR7 or 6 × GDDR6 |
-| **8B** | 4.9 GB | 490 GB/s | 6 × GDDR7 |
-| 16B | 9.8 GB | 980 GB/s | 10-12 × GDDR7; needs auxiliary power [estimate] |
+| 4B | 2.5 GB | 245 GB/s | 4 × GDDR6 |
+| **8B** | 4.9 GB | 490 GB/s | 8 × GDDR6 at 16 Gbps, just under the rate |
+| 16B | 9.8 GB | 980 GB/s | beyond GDDR6 on one chip; needs GDDR7 or two memory groups [estimate] |
 
 ## Open questions
 
-1. Real power of GDDR7 devices and their interfaces at 28-32 Gbps.
-2. Which process nodes offer licensable GDDR7 and PCIe interfaces, and at what
-   cost. This sets the programme cost more than anything else.
+1. Real power of GDDR6 devices and their interfaces at 16-20 Gbps.
+2. Licence terms, area and power of a GDDR6 interface on 12 nm, and whether
+   one exists at 20 Gbps. This sets the programme cost more than anything else.
 3. Memory pricing. GDDR6 spot prices roughly tripled between autumn 2025 and
-   2026 by one account [cited]; GDDR7 contract pricing is unknown to us.
+   2026 by one account [cited]; contract pricing is unknown to us.
 4. Whether 12-bit activations are enough across families, which would shrink
    the datapath. Sixteen bits is confirmed at 7B on one family.
 5. Multiplier count for acceptable prompt-processing speed. Generation needs
    about 12,800 [model].
-6. How weights and the context cache are spread across the six devices. The
+6. How weights and the context cache are spread across the eight devices. The
    cache needs 1.9 GB at 32,768 tokens for the 7B file [counted].
 7. Whether the memory can be read at close to its raw rate. An 8B file's
-   weight phase alone is 73% of a 10 ms token at 672 GB/s [derived].
+   weight phase alone is 96% of a 10 ms token at 512 GB/s [derived].
 
 ## Sources
 

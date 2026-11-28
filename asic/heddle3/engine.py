@@ -43,7 +43,7 @@ MINIMUM_TOP = 63  # largest per-group minimum code
 DESIGN = {
     "clock": 250e6,          # cycles per second
     "multipliers": 12800,    # narrow multipliers, each one product per cycle; a wide product takes two
-    "memory": 672e9,         # bytes per second from the DRAM: six GDDR7 devices at 28 Gbps, raw
+    "memory": 512e9,         # bytes per second from the DRAM: eight GDDR6 devices at 16 Gbps, raw
     "float_lanes": 128,      # values per cycle through the float datapath
     "add_latency": 2,        # cycles for one float32 addition; sets the pace of the running totals in a sum
 }
