@@ -1,0 +1,12 @@
+<section id="evidence" class="light" data-transition="fade">
+<p class="eyebrow">What is proven today</p>
+<h2>The arithmetic is finished and checked against real models.</h2>
+<div class="cards">
+<div class="card rise" style="--i:0"><p class="num">630M</p><h3>Weights decoded exactly</h3><p class="body">Bit-identical to the official decoder on every value of a published model file.</p></div>
+<div class="card rise" style="--i:1"><p class="num">130/130</p><h3>Same answers at 7B</h3><p class="body">Our integer arithmetic picked the same next token as Ollama at every position tested on a 7B model.</p></div>
+<div class="card rise" style="--i:2"><p class="num">3</p><h3>Models, two families</h3><p class="body">Qwen2.5 at 0.5B and 7B, and Llama 3.2 at 1B, read as published with no retraining.</p></div>
+<div class="card rise" style="--i:3"><p class="num">Exact</p><h3>A specification for silicon</h3><p class="body">Every result is fixed bit for bit, so hardware can be tested against it with no tolerance.</p></div>
+</div>
+<p class="foot">Software only, on an RTX 5070 with Ollama 0.40. The comparison covers 130 to 144 positions per model from six short prompts.</p>
+<aside>This is the part that exists. The chip’s arithmetic is defined exactly and reproduces what Ollama computes on real model files.</aside>
+</section>

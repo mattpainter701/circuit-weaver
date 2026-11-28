@@ -1,0 +1,346 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>body{margin:0}img{max-width:100%}[hidden]{display:none!important}</style>
+<title>Heddle Open Inference Card</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: a loom. Vertical warp threads run behind the hero; every section hangs from one left edge like cloth off a beam. */
+:root {
+  --ground: #12183A; --ground-2: #1A2250; --fg: #ECE5D3; --muted: #A9B1CF; --line: #2F3A76;
+  --madder: #EC6A52; --weld: #E8BC45; --teal: #56C2AF;
+  --display: 'Bricolage Grotesque', 'Trebuchet MS', Arial, sans-serif;
+  --body: 'IBM Plex Sans', 'Segoe UI', Arial, sans-serif;
+  --mono: 'IBM Plex Mono', Consolas, 'Courier New', monospace;
+  color-scheme: dark;
+}
+@media (prefers-color-scheme: light) { :root:not([data-theme="dark"]) {
+  --ground: #E8ECF6; --ground-2: #F7F9FD; --fg: #141B3A; --muted: #4A557F; --line: #C3CBE4;
+  --madder: #B93A24; --weld: #7C5A00; --teal: #1B7466; color-scheme: light } }
+:root[data-theme="light"] {
+  --ground: #E8ECF6; --ground-2: #F7F9FD; --fg: #141B3A; --muted: #4A557F; --line: #C3CBE4;
+  --madder: #B93A24; --weld: #7C5A00; --teal: #1B7466; color-scheme: light }
+* { box-sizing: border-box; }
+body { background: var(--ground); color: var(--fg); font-family: var(--body); font-size: 17px; line-height: 1.55; }
+.wrap { max-width: 1120px; margin: 0 auto; padding-left: max(20px, env(safe-area-inset-left, 0px)); padding-right: max(20px, env(safe-area-inset-right, 0px)); }
+h1, h2, h3 { font-family: var(--display); text-wrap: balance; margin: 0; }
+h1 { font-size: clamp(2.6rem, 7vw, 5.4rem); line-height: 0.98; font-weight: 800; letter-spacing: -0.02em; }
+h2 { font-size: clamp(1.8rem, 4vw, 2.9rem); line-height: 1.05; font-weight: 700; letter-spacing: -0.01em; }
+h3 { font-size: 1.2rem; font-weight: 700; }
+p { margin: 0; }
+a { color: var(--teal); }
+.label { font-family: var(--mono); font-size: 0.78rem; letter-spacing: 0.14em; text-transform: uppercase; color: var(--weld); }
+.muted { color: var(--muted); }
+.mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+section { padding-block: clamp(48px, 8vw, 96px); }
+.stack { display: flex; flex-direction: column; gap: 20px; }
+.lede { font-size: clamp(1.05rem, 2vw, 1.3rem); max-width: 62ch; color: var(--muted); }
+
+/* hero */
+.hero { position: relative; padding-block: clamp(40px, 7vw, 88px) 0; }
+.hero .stack { gap: 26px; }
+.hero em { font-style: normal; color: var(--madder); }
+.badge { align-self: flex-start; font-family: var(--mono); font-size: 0.8rem; border: 1px solid var(--line); border-radius: 999px; padding: 6px 14px; color: var(--muted); }
+#loom { display: block; width: 100%; height: 150px; margin-top: 36px; }
+.facts { display: grid; grid-template-columns: repeat(4, 1fr); border-top: 1px solid var(--line); }
+.fact { padding: 22px 18px 22px 0; border-right: 1px solid var(--line); min-width: 0; }
+.fact + .fact { padding-left: 18px; }
+.fact:last-child { border-right: 0; }
+.fact b { display: block; font-family: var(--display); font-size: clamp(1.6rem, 3.6vw, 2.5rem); font-weight: 700; line-height: 1.1; }
+.fact span { font-size: 0.92rem; color: var(--muted); }
+
+/* race */
+.race { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+.lane { background: var(--ground-2); border: 1px solid var(--line); border-radius: 6px; padding: 18px; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+.lane.ours { border-color: var(--madder); }
+.lane header { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; flex-wrap: wrap; }
+.lane .out { font-family: var(--mono); font-size: 0.9rem; line-height: 1.6; min-height: 13.5em; white-space: pre-wrap; overflow-wrap: anywhere; }
+.lane .meter { font-family: var(--mono); font-size: 0.82rem; color: var(--muted); }
+button, .btn { font-family: var(--body); font-size: 1rem; font-weight: 600; cursor: pointer; border-radius: 4px; padding: 11px 20px; border: 1px solid var(--fg); background: var(--fg); color: var(--ground); }
+button.ghost { background: transparent; color: var(--fg); border-color: var(--line); }
+button:focus-visible, input:focus-visible, .chip:focus-visible { outline: 3px solid var(--weld); outline-offset: 2px; }
+.row { display: flex; gap: 14px; flex-wrap: wrap; align-items: center; }
+
+/* sizing tool */
+.tool { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 4fr); gap: 28px; background: var(--ground-2); border: 1px solid var(--line); border-radius: 6px; padding: clamp(18px, 3vw, 32px); }
+.ctl { display: flex; flex-direction: column; gap: 6px; }
+.ctl label { display: flex; justify-content: space-between; gap: 12px; font-weight: 500; }
+.ctl output { font-family: var(--mono); color: var(--weld); }
+input[type=range] { width: 100%; accent-color: var(--madder); }
+.seg { display: flex; gap: 8px; flex-wrap: wrap; }
+.seg button { padding: 8px 14px; font-size: 0.92rem; background: transparent; color: var(--fg); border-color: var(--line); }
+.seg button[aria-pressed="true"] { background: var(--madder); border-color: var(--madder); color: var(--ground); }
+.result { display: flex; flex-direction: column; gap: 14px; }
+.big { font-family: var(--display); font-weight: 800; font-size: clamp(3rem, 9vw, 5.5rem); line-height: 0.95; color: var(--madder); font-variant-numeric: tabular-nums; }
+.bar { height: 14px; border-radius: 3px; background: var(--ground); border: 1px solid var(--line); overflow: hidden; display: flex; }
+.bar i { display: block; height: 100%; }
+.bar .w { background: var(--teal); } .bar .c { background: var(--weld); }
+.kv { display: flex; justify-content: space-between; gap: 12px; font-size: 0.94rem; border-top: 1px solid var(--line); padding-top: 10px; }
+.kv b { font-family: var(--mono); font-weight: 500; }
+
+/* open section */
+.open { background: var(--ground-2); border-block: 1px solid var(--line); }
+.pledges { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0; border-top: 1px solid var(--line); }
+.pledge { padding: 24px 22px 24px 0; border-right: 1px solid var(--line); display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.pledge + .pledge { padding-left: 22px; }
+.pledge:last-child { border-right: 0; }
+.chips { display: flex; flex-wrap: wrap; gap: 10px; }
+.chip { font-family: var(--mono); font-size: 0.9rem; padding: 8px 14px; border-radius: 999px; border: 1px solid var(--line); background: transparent; color: var(--fg); font-weight: 400; }
+.chip[data-s="done"] { border-color: var(--teal); }
+.chip[aria-pressed="true"] { background: var(--fg); color: var(--ground); border-color: var(--fg); }
+.panel { border-left: 3px solid var(--weld); padding: 4px 0 4px 16px; max-width: 70ch; min-height: 4.6em; }
+
+/* table */
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; min-width: 640px; font-size: 0.98rem; }
+th, td { text-align: left; padding: 12px 14px 12px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font-family: var(--mono); font-size: 0.78rem; letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted); font-weight: 500; }
+td.us { color: var(--madder); font-weight: 600; }
+td.n { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+
+.steps { display: grid; grid-template-columns: repeat(5, 1fr); gap: 18px; }
+.step { border-top: 4px solid var(--line); padding-top: 14px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.step.done { border-top-color: var(--teal); }
+.step .when { font-family: var(--mono); font-size: 0.78rem; letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); }
+.step.done .when { color: var(--teal); }
+.plain { border: 1px solid var(--line); border-radius: 6px; padding: clamp(18px, 3vw, 30px); }
+.plain ul { margin: 0; padding-left: 1.1em; display: flex; flex-direction: column; gap: 8px; max-width: 70ch; }
+footer { padding-block: 40px 56px; font-size: 0.86rem; color: var(--muted); border-top: 1px solid var(--line); }
+footer p { max-width: 90ch; }
+
+@media (max-width: 820px) {
+  .facts, .pledges { grid-template-columns: 1fr 1fr; }
+  .fact:nth-child(2n), .pledge:nth-child(2n) { border-right: 0; }
+  .fact:nth-child(n+3) { border-top: 1px solid var(--line); }
+  .fact:nth-child(odd) { padding-left: 0; }
+  .pledges { grid-template-columns: 1fr; }
+  .pledge, .pledge + .pledge { padding: 20px 0; border-right: 0; border-bottom: 1px solid var(--line); }
+  .race, .tool { grid-template-columns: 1fr; }
+  .steps { grid-template-columns: 1fr 1fr; }
+}
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+</style>
+
+<div class="hero"><div class="wrap">
+  <div class="stack">
+    <span class="badge">Design preview · figures are modelled targets · no hardware yet</span>
+    <p class="label">Heddle open inference card</p>
+    <h1>Open models deserve <em>open hardware.</em></h1>
+    <p class="lede">A single-slot card that runs the open language models you already use, at graphics-card speed, on the power of the slot alone. Its arithmetic is published and checkable, bit for bit. You choose the model. Nobody rents it to you.</p>
+    <div class="row">
+      <a class="btn" href="#try" style="text-decoration:none">See it run</a>
+      <a class="btn" href="#open" style="text-decoration:none;background:transparent;color:var(--fg);border-color:var(--line)">How it stays open</a>
+    </div>
+  </div>
+  <canvas id="loom" aria-hidden="true"></canvas>
+  <div class="facts">
+    <div class="fact"><b>~118</b><span>tokens per second on an 8B model (target)</span></div>
+    <div class="fact"><b>~35 W</b><span>from the slot, no power cable (estimate)</span></div>
+    <div class="fact"><b>16 GB</b><span>on board; a 14B model fits</span></div>
+    <div class="fact"><b>0</b><span>model conversions or retraining</span></div>
+  </div>
+</div></div>
+
+<section id="try"><div class="wrap stack">
+  <p class="label">Feel the difference</p>
+  <h2>The same answer, at each card's speed.</h2>
+  <p class="lede">Each piece of text below appears at the rate that hardware produces it for an 8-billion-parameter model. The graphics card figure is a published measurement. Ours is the design target.</p>
+  <div class="race">
+    <div class="lane ours"><header><h3>Heddle card</h3><span class="meter" id="m1">118 tokens/s · target</span></header><div class="out" id="o1"></div></div>
+    <div class="lane"><header><h3>RTX 5060 Ti 16 GB</h3><span class="meter" id="m2">75 tokens/s · measured in Ollama</span></header><div class="out" id="o2"></div></div>
+  </div>
+  <div class="row"><button id="again">Run it again</button><span class="muted" id="raceNote">One user, one conversation. A graphics card serving many users at once is faster in total.</span></div>
+</div></section>
+
+<section><div class="wrap stack">
+  <p class="label">Size it yourself</p>
+  <h2>Pick a model. See what the card does with it.</h2>
+  <p class="lede">Text generation is a memory problem: every token reads the whole model once. So speed follows model size and how fast the memory can be read. This tool uses a simplified form of our engine model.</p>
+  <div class="tool">
+    <div class="stack">
+      <div class="ctl"><label for="size">Model size <output id="sizeOut"></output></label><input type="range" id="size" min="1" max="14" step="0.5" value="8"></div>
+      <div class="ctl"><label for="ctx">Conversation length so far <output id="ctxOut"></output></label><input type="range" id="ctx" min="0" max="4" step="1" value="1"></div>
+      <div class="ctl"><span style="font-weight:500">Memory speed grade</span>
+        <div class="seg" id="grade" role="group" aria-label="Memory speed grade">
+          <button type="button" data-g="16" aria-pressed="false">16 Gbps · fallback</button>
+          <button type="button" data-g="18" aria-pressed="false">18 Gbps</button>
+          <button type="button" data-g="20" aria-pressed="true">20 Gbps · target</button>
+        </div></div>
+      <div class="ctl"><label for="hours">Hours in use per day <output id="hoursOut"></output></label><input type="range" id="hours" min="1" max="24" step="1" value="8"></div>
+      <div class="ctl"><label for="price">Electricity price <output id="priceOut"></output></label><input type="range" id="price" min="8" max="45" step="1" value="18"></div>
+    </div>
+    <div class="result">
+      <div><div class="big" id="tps">118</div><div class="muted">tokens per second, upper bound</div></div>
+      <div class="stack" style="gap:6px"><div class="bar" aria-hidden="true"><i class="w" id="bw"></i><i class="c" id="bc"></i></div>
+        <div class="muted" style="font-size:0.9rem" id="fit"></div></div>
+      <div class="kv"><span>Memory read per token</span><b id="rd"></b></div>
+      <div class="kv"><span>Saved per year against a 173 W graphics card</span><b id="save"></b></div>
+      <div class="kv"><span>That is about</span><b id="words"></b></div>
+    </div>
+  </div>
+  <p class="muted" style="font-size:0.9rem;max-width:80ch">Assumes 4-bit GGUF files and memory read at its full rate, so real speed will be lower. Card power taken as 35 W. The 173 W figure is a measured RTX 5060 Ti generating text.</p>
+</div></section>
+
+<section class="open" id="open"><div class="wrap stack">
+  <p class="label">Built in the open</p>
+  <h2>A card you can check, not one you have to trust.</h2>
+  <p class="lede">Closed accelerators ask you to believe their numbers and wait for their model list. We are doing the opposite, and we would like help.</p>
+  <div class="pledges">
+    <div class="pledge"><h3>An open specification</h3><p class="muted">Every result the chip must produce is defined exactly, in readable code. Anyone can run a model through it and compare the output with ours, bit for bit.</p></div>
+    <div class="pledge"><h3>Your models, unmodified</h3><p class="muted">The card reads standard GGUF files exactly as published. No conversion step, no approved list, no retraining. Changing model is copying a file.</p></div>
+    <div class="pledge"><h3>Software you already run</h3><p class="muted">The driver is designed to appear as an Ollama-compatible target, so existing tools work without changes.</p></div>
+  </div>
+  <div class="stack" style="gap:14px;margin-top:8px">
+    <h3>Which model families work? Tap one.</h3>
+    <div class="chips" id="fam">
+      <button class="chip" data-s="done" data-k="qwen" aria-pressed="true">Qwen 2.5 ✓</button>
+      <button class="chip" data-s="done" data-k="llama" aria-pressed="false">Llama 3.x ✓</button>
+      <button class="chip" data-k="mistral" aria-pressed="false">Mistral</button>
+      <button class="chip" data-k="gemma" aria-pressed="false">Gemma</button>
+      <button class="chip" data-k="phi" aria-pressed="false">Phi</button>
+      <button class="chip" data-k="yours" aria-pressed="false">Yours?</button>
+    </div>
+    <div class="panel" id="famOut" aria-live="polite"></div>
+  </div>
+  <div class="plain stack" style="gap:12px;background:var(--ground)">
+    <h3>Where the community comes in</h3>
+    <ul>
+      <li><b>Test a model.</b> Run your favourite model through the reference and report whether it matches. Each new family is a small, well-defined piece of work.</li>
+      <li><b>Break the specification.</b> Find an input where two runs disagree. That is a bug we want before silicon, not after.</li>
+      <li><b>Tell us where it should go.</b> Small PCs, home servers, lab benches, kiosks. Real uses decide the next card size.</li>
+    </ul>
+    <p class="muted" id="repo">Repository and discussion links: [to be added]</p>
+  </div>
+</div></section>
+
+<section><div class="wrap stack">
+  <p class="label">Side by side</p>
+  <h2>What you would buy instead today.</h2>
+  <div class="scroll"><table>
+    <tr><th></th><th>Heddle card (target)</th><th>RTX 5060 Ti 16 GB</th><th>RTX 5070 Ti 16 GB</th></tr>
+    <tr><td>Tokens per second, 8B model</td><td class="us n">96 to 118</td><td class="n">75</td><td class="n">125</td></tr>
+    <tr><td>Power while generating</td><td class="us n">27 to 43 W</td><td class="n">173 W</td><td class="n">not published</td></tr>
+    <tr><td>Slots and power cable</td><td class="us">one slot, no cable</td><td>two slots, cable</td><td>two or more, cable</td></tr>
+    <tr><td>Street price, November 2026</td><td class="us">to be announced</td><td class="n">$830</td><td class="n">$1,566</td></tr>
+    <tr><td>Arithmetic you can verify</td><td class="us">published, exact</td><td>no</td><td>no</td></tr>
+    <tr><td>Graphics, training, many users at once</td><td>no</td><td>yes</td><td>yes</td></tr>
+  </table></div>
+  <p class="muted" style="font-size:0.9rem;max-width:85ch">Graphics card speeds: Llama 3.1 8B at Q4_K_M in Ollama. Prices: lowest new price on Amazon US, 11 November 2026. Power: a published measurement of an RTX 5060 Ti on a 7B model.</p>
+</div></section>
+
+<section><div class="wrap stack">
+  <p class="label">Where it stands</p>
+  <h2>Two steps done. The chip comes last.</h2>
+  <div class="steps">
+    <div class="step done"><span class="when">Done</span><h3>Exact arithmetic</h3><p class="muted">Matches Ollama's next-token choice at 130 of 130 positions on a 7B model.</p></div>
+    <div class="step done"><span class="when">Done</span><h3>Engine design</h3><p class="muted">Units, memory layout and timing, checked bit for bit against the arithmetic.</p></div>
+    <div class="step"><span class="when">Next</span><h3>Software card</h3><p class="muted">A driver so Ollama clients can talk to a simulated card.</p></div>
+    <div class="step"><span class="when">Then</span><h3>Prototype</h3><p class="muted">The engine on a development board with the same memory.</p></div>
+    <div class="step"><span class="when">Then</span><h3>Chip and card</h3><p class="muted">A small chip on a mature process, and the card itself.</p></div>
+  </div>
+  <div class="plain stack" style="gap:12px">
+    <h3>What is not true yet</h3>
+    <ul>
+      <li>No hardware exists. Speed and power are modelled, and the speeds are upper bounds.</li>
+      <li>The card serves one conversation at a time at full speed. Serving many users at once is not yet designed.</li>
+      <li>It runs language models up to about 14B, and nothing else.</li>
+      <li>Price and availability are not set. This is an order of work, not a schedule.</li>
+    </ul>
+  </div>
+</div></section>
+
+<footer><div class="wrap stack" style="gap:8px">
+  <p>Heddle inference card · design preview · November 2026. Named for the part of a loom that guides each thread.</p>
+  <p>Our own measurements were made in software on an RTX 5070 with Ollama 0.40, over 130 to 144 positions per model from six short prompts. Product and company names belong to their owners and are used for comparison only.</p>
+</div></footer>
+
+<script>
+(function () {
+  var reduce = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
+  var css = function (n) { return getComputedStyle(document.documentElement).getPropertyValue(n).trim(); };
+
+  // --- loom: warp threads with a weft pass that lights them like tokens being woven
+  var cv = document.getElementById('loom'), cx = cv.getContext('2d'), t0 = performance.now();
+  function size() { var r = window.devicePixelRatio || 1; cv.width = cv.clientWidth * r; cv.height = cv.clientHeight * r; cx.setTransform(r, 0, 0, r, 0, 0); }
+  function draw(now) {
+    var w = cv.clientWidth, h = cv.clientHeight, n = Math.max(24, Math.floor(w / 14)), t = (now - t0) / 1000;
+    cx.clearRect(0, 0, w, h);
+    var cols = [css('--teal'), css('--weld'), css('--madder')], line = css('--line');
+    var pass = (t * 0.22) % 1.25 - 0.125;
+    for (var i = 0; i < n; i++) {
+      var x = (i + 0.5) * w / n, d = Math.abs(i / n - pass), lit = Math.max(0, 1 - d * 9);
+      var lift = (i % 2 ? 1 : -1) * 10 * Math.sin(t * 1.4);
+      cx.strokeStyle = lit > 0.05 ? cols[i % 3] : line; cx.globalAlpha = lit > 0.05 ? 0.35 + 0.65 * lit : 1; cx.lineWidth = lit > 0.05 ? 2 : 1;
+      cx.beginPath(); cx.moveTo(x, 0); cx.quadraticCurveTo(x, h / 2 + lift, x, h); cx.stroke();
+    }
+    cx.globalAlpha = 1;
+    var y = h / 2; cx.strokeStyle = css('--fg'); cx.lineWidth = 2; cx.beginPath(); cx.moveTo(0, y); cx.lineTo(Math.max(0, Math.min(1, pass)) * w, y); cx.stroke();
+    if (!reduce) requestAnimationFrame(draw);
+  }
+  size(); addEventListener('resize', function () { size(); if (reduce) draw(t0 + 2600); });
+  if (reduce) draw(t0 + 2600); else requestAnimationFrame(draw);
+
+  // --- race: same passage, two speeds. One word piece stands in for one token.
+  var text = 'A heddle is the small loop on a loom that lifts one thread at the right moment. Thousands of them, moving together, turn loose thread into cloth. A language model works in a similar way. To write each word it reads every one of its billions of numbers once, in order. So the speed of a local model is set almost entirely by how quickly its memory can be read, not by how clever the arithmetic is. That is why a small chip beside fast memory can keep pace with a large graphics card, on a fraction of the power. And because the arithmetic is simple, it can be written down exactly, published, and checked by anyone.';
+  var pieces = text.match(/\S+\s*/g).reduce(function (a, w) { if (w.trim().length > 7) { var m = Math.ceil(w.length / 2); a.push(w.slice(0, m), w.slice(m)); } else a.push(w); return a; }, []);
+  var lanes = [{ el: document.getElementById('o1'), rate: 118 }, { el: document.getElementById('o2'), rate: 75 }], start = 0, raf = 0;
+  function fill(l, k) { l.el.textContent = pieces.slice(0, k).join(''); }
+  function tick(now) {
+    var s = (now - start) / 1000, busy = false;
+    lanes.forEach(function (l) { var k = Math.min(pieces.length, Math.floor(s * l.rate)); fill(l, k); if (k < pieces.length) busy = true; });
+    if (busy) raf = requestAnimationFrame(tick);
+  }
+  function run() { cancelAnimationFrame(raf); if (reduce) { lanes.forEach(function (l) { fill(l, pieces.length); }); return; } start = performance.now(); raf = requestAnimationFrame(tick); }
+  document.getElementById('again').addEventListener('click', run);
+  lanes.forEach(function (l) { fill(l, pieces.length); });   // complete at rest
+  var seen = false;
+  if ('IntersectionObserver' in window && !reduce) new IntersectionObserver(function (e) { if (e[0].isIntersecting && !seen) { seen = true; run(); } }, { threshold: 0.4 }).observe(document.getElementById('try'));
+
+  // --- sizing tool: a reduced form of the engine timing model, fitted to its results for 7B and 14B files
+  var CTX = [1, 2048, 8192, 16384, 32768], grade = 20;
+  var $ = function (id) { return document.getElementById(id); };
+  function calc() {
+    var B = +$('size').value, ctx = CTX[+$('ctx').value], hours = +$('hours').value, cents = +$('price').value;
+    var scale = B / 7.07, c = ctx / 2048, mem = 32 * grade;                      // GB per second from eight devices
+    var gb = 0.618 * B, ms = Math.max(gb / mem * 1000, B * 0.3125)               // weights: memory or multipliers
+      + 0.257 * c * scale + (0.07 + 0.2 * c) * scale + (0.12 + 0.09 * c) * scale; // attention, float work, sums
+    var tps = 1000 / ms, cache = 1.908 * (ctx / 32768) * Math.pow(scale, 1.8), total = gb + cache;
+    $('sizeOut').textContent = B.toFixed(1).replace('.0', '') + ' billion parameters';
+    $('ctxOut').textContent = ctx === 1 ? 'just started' : ctx.toLocaleString() + ' tokens';
+    $('hoursOut').textContent = hours + ' h';
+    $('priceOut').textContent = cents + ' cents per kWh';
+    $('tps').textContent = Math.round(tps);
+    $('bw').style.width = Math.min(100, gb / 16 * 100) + '%';
+    $('bc').style.width = Math.max(0, Math.min(100 - gb / 16 * 100, cache / 16 * 100)) + '%';
+    $('fit').textContent = total <= 16 ? 'Uses ' + total.toFixed(1) + ' of 16 GB: ' + gb.toFixed(1) + ' GB model, ' + cache.toFixed(1) + ' GB conversation memory.'
+      : 'Needs ' + total.toFixed(1) + ' GB. That does not fit in 16 GB at this conversation length.';
+    $('rd').textContent = gb.toFixed(2) + ' GB';
+    $('save').textContent = '$' + Math.round((173 - 35) / 1000 * hours * 365 * cents / 100);
+    $('words').textContent = Math.round(tps * 60 * 0.75).toLocaleString() + ' words a minute';
+  }
+  ['size', 'ctx', 'hours', 'price'].forEach(function (id) { $(id).addEventListener('input', calc); });
+  $('grade').addEventListener('click', function (e) {
+    var b = e.target.closest('button'); if (!b) return; grade = +b.dataset.g;
+    Array.prototype.forEach.call(this.children, function (x) { x.setAttribute('aria-pressed', x === b ? 'true' : 'false'); }); calc();
+  });
+  calc();
+
+  // --- model families
+  var FAM = {
+    qwen: 'Checked. Qwen 2.5 at 0.5B and 7B: our exact arithmetic picks the same next token as Ollama at 128 of 131 and 130 of 130 positions. The few differences are the size of the gap between Ollama’s own processor and graphics-card runs.',
+    llama: 'Checked. Llama 3.2 at 1B: the same next token as Ollama at 142 of 144 positions, and its tokenizer matches the reference tokenizer on 2,030 tokens.',
+    mistral: 'Not yet. Mistral’s older files use a different tokenizer that the reference does not read. This is a good first contribution.',
+    gemma: 'Not yet. Gemma needs its own model layout added and checked. Nothing about the chip changes; it is reference work.',
+    phi: 'Not yet. Untested. If you run Phi models, a comparison run would tell us quickly how much work it is.',
+    yours: 'If a model is published as a standard GGUF file, the aim is for the card to run it. Tell us which one you depend on and it moves up the list.'
+  };
+  $('fam').addEventListener('click', function (e) {
+    var b = e.target.closest('button'); if (!b) return;
+    Array.prototype.forEach.call(this.children, function (x) { x.setAttribute('aria-pressed', x === b ? 'true' : 'false'); });
+    $('famOut').textContent = FAM[b.dataset.k];
+  });
+  $('famOut').textContent = FAM.qwen;
+})();
+</script>

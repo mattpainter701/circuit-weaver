@@ -1,0 +1,16 @@
+<section id="how" data-transition="fade">
+<p class="eyebrow">How it works</p>
+<h2>Generating text is a memory problem, so the chip can be small.</h2>
+<div class="flow">
+<div class="box"><h3>Your PC</h3><p class="body">Holds the model file. Sends it to the card in seconds at start-up.</p></div>
+<x-shape class="arrow" kind="arrow-right" style="background:#E8A33D"></x-shape>
+<div class="box hot"><h3>Heddle chip</h3><p class="body">Integer arithmetic on the model’s own stored numbers. No conversion, no retraining.</p></div>
+<x-shape class="arrow" kind="arrow-right" style="background:#E8A33D"></x-shape>
+<div class="box"><h3>16 GB fast memory</h3><p class="body">Eight GDDR6 devices, read at up to 640 GB every second.</p></div>
+<x-shape class="arrow" kind="arrow-right" style="background:#E8A33D"></x-shape>
+<div class="box"><h3>Tokens</h3><p class="body">Back to your software over the same slot.</p></div>
+</div>
+<p class="note">Every token reads the whole model once: 4.4 GB for a 7B model. We measured an RTX 5070 spending its time on exactly that. So the card is built around the memory, and the arithmetic takes about a quarter of a chip the size of a fingernail.</p>
+<p class="foot">Read rate is the raw rate of eight devices at 20 Gbps. Chip area share is an estimate.</p>
+<aside>The insight: speed is set by how fast you can read the weights, not by arithmetic. A graphics card has far more compute than this job needs.</aside>
+</section>
