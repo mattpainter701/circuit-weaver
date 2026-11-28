@@ -4,7 +4,10 @@
 // from the program store and runs vector loops over the weight store and the
 // activation memory. vm.py defines the exact result of every instruction; this
 // file must match it write for write. All three stores are synchronous: data
-// for an address presented in one cycle arrives in the next.
+// for an address presented in one cycle arrives in the next enabled cycle.
+// `enable` freezes the engine while a slower store, such as a serial flash
+// chip, fetches the word asked for in the previous enabled cycle. `p_read` and
+// `w_read` mark the cycles whose program or weight address is a real request.
 //
 // LANES values are processed per clock in the weight loops. Only LANES = 8 has
 // been verified.
@@ -14,6 +17,7 @@ module heddle2_core #(
 ) (
     input wire clk,
     input wire reset,
+    input wire enable,                       // clock enable for all engine state
     input wire start,                        // ignored while busy or full
     input wire clear,                        // ignored while busy
     input wire [7:0] token,
@@ -25,8 +29,10 @@ module heddle2_core #(
     output reg [7:0] out_token,
     output wire full,
     output reg [XW-1:0] p_addr,
+    output wire p_read,
     input wire [31:0] p_data,
     output reg [XW-1:0] w_addr,
+    output wire w_read,
     input wire [2*LANES-1:0] w_data,
     output reg [XW-1:0] a_addr,
     output reg a_we,
@@ -65,6 +71,9 @@ module heddle2_core #(
     reg [30:0] lfsr;
 
     assign full = pos >= cfg_context;
+    assign p_read = state == S_FETCH && count < 4'd8;
+    assign w_read = (state == S_EMBED && count < 4'd4) || (state == S_MV && j != n2)
+                    || (state == S_OUT && count == 4'd0 && sample && pb != 0);
 
     // ---- shared arithmetic ------------------------------------------------
     function signed [7:0] clamp;             // to lo..127 where lo is 0 or -127
@@ -221,7 +230,7 @@ module heddle2_core #(
             scale_m <= 8'd0;
             scale_e <= 5'd0;
             have_best <= 1'b0;
-        end else case (state)
+        end else if (enable) case (state)
             S_IDLE: begin
                 if (clear) begin
                     pos <= {XW{1'b0}};

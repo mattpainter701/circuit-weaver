@@ -18,9 +18,9 @@ module core_tb;
     reg [11:0] requests [0:`TB_REQUESTS-1];
     reg [83:0] trace [0:`TB_TRACE-1];
     heddle2_core dut (                     // default parameters, so the gate netlist can be dropped in
-        .clk(clk), .reset(reset), .start(start), .clear(clear), .token(token), .sample(sample),
+        .clk(clk), .reset(reset), .enable(1'b1), .start(start), .clear(clear), .token(token), .sample(sample),
         .cfg_context(positions), .cfg_seed(`TB_SEED), .busy(busy), .valid(valid), .out_token(out_token),
-        .full(full), .p_addr(p_addr), .p_data(p_data), .w_addr(w_addr), .w_data(w_data),
+        .full(full), .p_addr(p_addr), .p_read(), .p_data(p_data), .w_addr(w_addr), .w_read(), .w_data(w_data),
         .a_addr(a_addr), .a_we(a_we), .a_wdata(a_wdata), .a_rdata(a_rdata)
     );
     always #5 clk = !clk;

@@ -57,12 +57,14 @@ def write(output, model, tokens=48, seed=5):
         lines.append(f"1_0000_{result:016x}")
     (output / "p.hex").write_text("\n".join(f"{word:08x}" for word in image.program) + "\n")
     (output / "w.hex").write_text("\n".join(f"{word:04x}" for word in image.weights) + "\n")
+    (output / "image.hex").write_text("\n".join(f"{byte:02x}" for byte in image.pack()) + "\n")
     (output / "requests.hex").write_text("\n".join(requests) + "\n")
     (output / "trace.hex").write_text("\n".join(line.replace("_", "") for line in lines) + "\n")
     (output / "tb_params.vh").write_text(
         f"`define TB_P_WORDS {len(image.program)}\n`define TB_W_WORDS {len(image.weights)}\n"
         f"`define TB_A_WORDS {image.a_words}\n`define TB_REQUESTS {len(requests)}\n`define TB_TRACE {len(lines)}\n"
         f"`define TB_CONTEXT {image.context}\n`define TB_SEED 31'h{image.seed:08x}\n"
+        f"`define TB_IMAGE_BYTES {len(image.pack())}\n"
     )
     kinds = [line[0] for line in lines]
     return {"tokens": tokens, "writes": kinds.count("0"), "clears": kinds.count("2"), "refused": kinds.count("3"),
