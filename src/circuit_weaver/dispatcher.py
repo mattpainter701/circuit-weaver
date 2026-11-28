@@ -3001,7 +3001,15 @@ def _generate_artifacts_in_place(
         else:
             result["valid"] = False
             result["verification_status"] = "failed"
-            raise ValueError(f"Final KiCad ERC found {erc_result.errors} error(s)")
+            erc_payload = _erc_report_payload(result["erc"], output_path)
+            _contained_output_path(output_path, ERC_REPORT_FILENAME).write_text(
+                json.dumps(erc_payload, indent=2) + "\n", encoding="utf-8", newline=""
+            )
+            raise KiCadVerificationError(
+                f"Final KiCad ERC found {erc_result.errors} error(s): {_erc_error_digest(erc_payload)}"
+                f" (details: {ERC_REPORT_FILENAME})",
+                erc=erc_payload,
+            )
 
     from .evidence import EvidenceSource
 
@@ -3191,8 +3199,66 @@ def _merge_append_only_log(staged: Path, live: Path) -> None:
         os.fsync(handle.fileno())
 
 
+ERC_REPORT_FILENAME = "erc_report.json"
+
+
+class KiCadVerificationError(ValueError):
+    """Final KiCad ERC rejected the generated schematic.
+
+    Carries the full ERC result so callers (CLI JSON, MCP, workflows) can show
+    which violations blocked generation instead of only a count.
+    """
+
+    def __init__(self, message: str, *, erc: dict[str, Any]):
+        super().__init__(message)
+        self.erc = erc
+
+
+def _erc_report_payload(erc: dict[str, Any], output_dir: Path) -> dict[str, Any]:
+    """Return an ERC result whose schematic path survives the staging directory."""
+    payload = copy.deepcopy(erc)
+    schematic = str(payload.get("schematic") or "")
+    if schematic:
+        try:
+            payload["schematic"] = Path(schematic).resolve().relative_to(Path(output_dir).resolve()).as_posix()
+        except ValueError:
+            payload["schematic"] = Path(schematic).name
+    return payload
+
+
+def _erc_error_digest(erc: dict[str, Any], limit: int = 3) -> str:
+    """Summarize blocking ERC violations by type, e.g. ``pin_to_pin x4``."""
+    counts: dict[str, int] = {}
+    for violation in erc.get("violations") or []:
+        if str(violation.get("severity", "")).lower() != "error":
+            continue
+        key = str(violation.get("type") or violation.get("description") or "unknown")
+        counts[key] = counts.get(key, 0) + 1
+    if not counts:
+        return "no violation details reported"
+    ordered = sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+    parts = [f"{name} x{count}" for name, count in ordered[:limit]]
+    if len(ordered) > limit:
+        parts.append(f"+{len(ordered) - limit} more type(s)")
+    return ", ".join(parts)
+
+
 def _retain_failed_generation_logs(staging_dir: Path, output_dir: Path) -> None:
     """Keep failure diagnostics while never publishing partial deliverables."""
+    # The ERC report is the evidence for *why* KiCad rejected the run; it is a
+    # diagnostic (not a deliverable), so it is kept like the logs. A stale
+    # report from an earlier failure must not survive a run that failed for a
+    # different reason, so it is replaced or removed every time.
+    staged_erc = staging_dir / ERC_REPORT_FILENAME
+    live_erc = output_dir / ERC_REPORT_FILENAME
+    try:
+        if not live_erc.is_symlink() and not (live_erc.exists() and not live_erc.is_file()):
+            if staged_erc.is_file():
+                shutil.copyfile(staged_erc, live_erc)
+            else:
+                live_erc.unlink(missing_ok=True)
+    except OSError as exc:
+        _logger.warning("Could not retain ERC report in %s: %s", live_erc, exc)
     for name in ("circuit-weaver.log", "design.log"):
         staged = staging_dir / name
         if not staged.is_file():
@@ -3487,6 +3553,10 @@ def _generate_artifacts_transaction_locked(
         )
         result["files"] = [str(requested_output_path / path.relative_to(output_path)) for path in current_paths]
         result["project_state"] = project_state_manifest
+        # A successful run supersedes any failure evidence from an earlier one.
+        stale_erc = output_path / ERC_REPORT_FILENAME
+        if stale_erc.is_file() and not stale_erc.is_symlink():
+            stale_erc.unlink(missing_ok=True)
         return result
     except BaseException:
         _retain_failed_generation_logs(staging_path, output_path)
@@ -4865,7 +4935,12 @@ def _main_dispatch(args, log_workflow_step):  # noqa: C901  # large CLI dispatch
             )
         except ValueError as exc:
             message = str(exc)
-            _print_json({"status": "error", "valid": False, "message": message})
+            payload: dict[str, Any] = {"status": "error", "valid": False, "message": message}
+            erc = getattr(exc, "erc", None)
+            if isinstance(erc, dict):
+                payload["erc"] = erc
+                payload["erc_report"] = str(Path(args.output) / ERC_REPORT_FILENAME)
+            _print_json(payload)
             raise SystemExit(2) from None
         if auto_source and "auto_source_summary" in result:
             s = result["auto_source_summary"]
