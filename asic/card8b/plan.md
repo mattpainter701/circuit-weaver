@@ -19,18 +19,18 @@ both are in hand. Every stage ends in something that runs.
 | 2 | Software card | A llama.cpp backend talking to a software model of the card. `ollama run` works through it | The product experience and the driver, before any hardware | 6-10 weeks, software |
 | 3 | FPGA prototype | Engine RTL on an FPGA board with PCIe, checked against the integer machine. Runs a small model at full speed, or an 8B model slowly | The engine, loader and driver on real hardware | 3-5 months; boards in the low thousands of dollars |
 | 4 | Chip design study (first [cost estimate](cost.md) drafted from public figures) | Process and interface-IP choice, lane count, power from datasheets, unit cost, programme cost. Vendor quotes | Whether the business case closes | 6-10 weeks; needs vendor conversations |
-| 5 | Chip and card | Chip design, card design, bring-up | The product | 18-30 months; about $16 million (10 to 34) [estimate] |
+| 5 | Chip and card | Chip design, card design, bring-up | The product | 18-30 months; about $18 million (11 to 36) [estimate] |
 
 Notes on honesty of the table:
 
-- **Stage 3 cannot hit the speed target.** FPGA boards carry ordinary DDR
-  memory at tens of gigabytes per second, a tenth or less of what 100 tokens/s
-  needs at 8B. The prototype proves function, not speed.
-- **Stage 5's cost is the least certain number here.** A first
-  [cost estimate](cost.md) puts the chip programme at about $16 million
-  (10 to 34) for the chosen GDDR6 memory on a 12 nm-class process, and one
-  card at about $310 to build at 100,000 units. Nothing in it is a supplier
-  quote.
+- **Stage 3 may run the memory at product speed.** One development card on
+  sale carries a programmable chip with eight GDDR6 interfaces and 16 GB,
+  512 GB/s in total: this card's memory system. Whether its logic can hold
+  the engine at speed is not yet checked. See the [cost estimate](cost.md).
+- **Stage 5's cost is the least certain number here.** The
+  [cost estimate](cost.md) puts the chip programme at about $18 million
+  (11 to 36) for GDDR6 at 20 Gbps on a 12 nm-class process, and one card at
+  about $245 to build at 100,000 units. Nothing in it is a supplier quote.
 
 ## Decision gates
 
@@ -57,7 +57,8 @@ do without outside money.
 
 | Risk | Effect | Response |
 |---|---|---|
-| Memory prices | Memory is about two thirds of the build cost; prices moved sharply in 2026 | Price the card as memory plus margin; get contract quotes in stage 4 |
+| Memory prices | Memory is about 60% of the build cost; prices moved sharply in 2026 | Price the card as memory plus margin; get contract quotes in stage 4 |
+| GDDR6 being wound down | Suppliers are reported scaling back production; no longevity statement found | Get a supply commitment from Samsung or SK hynix before committing to the chip; consider a lifetime buy |
 | GPUs get cheaper or faster | The comparison point moves | Compete on power, size and price, not speed |
 | Model architectures change | A new family needs operations the engine lacks | Engine is programmable by image, as in Heddle 2; keep headroom in the instruction set |
 | Interface IP cost or availability | Could decide the process node and the budget | First item in stage 4 |
