@@ -955,6 +955,18 @@ class ComponentRegistry:
     def register(self, comp: ComponentDef):
         self._components[comp.mpn] = comp
 
+    def overlay(self) -> "ComponentRegistry":
+        """Return a child registry that sees every entry here plus its own.
+
+        Project-local part files load into an overlay so one project's parts
+        never become visible to another project resolved in the same process
+        (MCP server, batch runs, tests).
+        """
+        child = ComponentRegistry()
+        child._components = dict(self._components)
+        child._aliases = dict(self._aliases)
+        return child
+
     def add_alias(self, alias: str, canonical: str):
         """Map an alias MPN to a canonical MPN (e.g. BOM suffix variants)."""
         self._aliases[alias] = canonical

@@ -226,6 +226,12 @@ def _generate_artifacts_tool(spec_json: str, output_dir: str = "") -> str:
         )
     except Exception as exc:
         _logger.exception("MCP generate_artifacts failed")
+        erc = getattr(exc, "erc", None)
+        if isinstance(erc, dict):
+            # Same stable envelope, plus the violations that blocked the run.
+            envelope = json.loads(_error_json("kicad_erc_failed", str(exc)))
+            envelope["error"]["erc"] = erc
+            return json.dumps(envelope, default=str)
         return _error_json("generation_failed", str(exc) or type(exc).__name__)
 
 

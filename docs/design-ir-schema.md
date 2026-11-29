@@ -76,6 +76,12 @@ class DesignIR:
 
     pcb_constraints: list[dict[str, Any]]
     # Layout constraints fed back from PCB review
+
+    external_pullups: list[dict[str, Any]]
+    # Off-board pull-ups the design relies on (see below)
+
+    components_db: str      # project-local part registry, as authored
+    source_path: str        # runtime only: where the spec was loaded from
 ```
 
 ## DesignBlock
@@ -153,6 +159,48 @@ pcb_constraints:
     net: "VBUS"
     constraint: "minimum 0.5mm trace width"
 ```
+
+## Project-Local Parts (`components_db`)
+
+Parts the shipped catalog does not cover live in a JSON registry owned by the
+design (format: `ComponentRegistry.load_json`).
+
+```yaml
+components_db: parts/components.json   # file or directory of *.json
+```
+
+- A relative path resolves against the spec file's directory first, then the
+  current working directory.
+- Without `components_db`, a `components.json` beside the spec is used.
+- A declared registry that cannot be found is an error; it is never ignored.
+- Parts load into a per-design overlay of the builtin registry, so they are
+  not visible to other designs resolved in the same process.
+
+## External Pull-ups (`external_pullups`)
+
+Some boards rely on pull-ups that another board supplies: a memory module's
+sideband bus is pulled up by the motherboard, an add-in card's SMBus by the
+host. Declare those nets instead of fitting duplicate on-board resistors:
+
+```yaml
+external_pullups:
+  - nets: [HSCL, HSDA]
+    provided_by: "Host motherboard (JEDEC DDR5 sideband)"   # required
+    rail: VDD_IO_1V0                                        # optional
+    reference: "JESD308"                                    # optional
+```
+
+Declared nets skip the I2C missing-pull-up check and are never given
+synthesized pull-ups by `auto_repair`. The declaration is itself validated:
+
+| Code | Level | Meaning |
+|---|---|---|
+| `external-pullup-declared` | info | Accepted; the assumption is reported in every validation run |
+| `external-pullup-unknown-net` | error | No component uses the named net |
+| `external-pullup-not-at-boundary` | error | No connector carries the net off the board |
+
+Entries without `provided_by`, with an empty `nets` list, or with unknown keys
+are rejected when the spec is normalized.
 
 ## Compilation
 

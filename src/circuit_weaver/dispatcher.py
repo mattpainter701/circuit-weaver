@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import copy
+import dataclasses
 import hashlib
 import io
 import json
@@ -37,6 +38,7 @@ from .design_ir import (
     DesignInterface,
     DesignIR,
     design_ir_to_spec,
+    external_pullup_nets,
     normalize_design_spec,
     semantic_diff,
 )
@@ -546,15 +548,13 @@ def _hydrate_ir_from_components(ir: DesignIR, components: list[ComponentDef]) ->
     for block in hydrated_blocks:
         all_interfaces.extend(block.interfaces)
 
-    return DesignIR(
-        metadata=copy.deepcopy(ir.metadata),
+    # dataclasses.replace keeps every other IR field (resolution settings,
+    # external_pullups, future additions) instead of silently dropping it.
+    return dataclasses.replace(
+        copy.deepcopy(ir),
         blocks=hydrated_blocks,
         interfaces=all_interfaces,
-        power_domains=copy.deepcopy(ir.power_domains),
-        approved_overrides=copy.deepcopy(ir.approved_overrides),
-        pcb_constraints=copy.deepcopy(ir.pcb_constraints),
-        operating_cases=copy.deepcopy(ir.operating_cases),
-    )
+)
 
 
 def _is_explicit_inferred_passive(block: DesignBlock) -> bool:
@@ -811,6 +811,61 @@ def _validate_component_resolution(
                     )
                 )
     return structural, implementation
+
+
+def _validate_external_pullups(compiled: CompiledDesign) -> list[ValidationMessage]:
+    """Check ``external_pullups`` declarations and report each assumption.
+
+    Declaring a net as pulled up off-board disables the on-board pull-up
+    check for it, so the declaration itself must be sound: the net has to
+    exist and must leave the board through a connector (otherwise nothing
+    off-board can reach it). Accepted declarations are reported at ``info``
+    level so the assumption stays visible in every validation report.
+    """
+    messages: list[ValidationMessage] = []
+    declared = external_pullup_nets(compiled.ir)
+    if not declared:
+        return messages
+    nets_by_ref: dict[str, set[str]] = {}
+    boundary_nets: set[str] = set()
+    for comp in compiled.components:
+        nets = {str(net) for net in comp.pin_nets.values() if net}
+        nets.update(str(net) for net in comp.power_pins.values() if net)
+        nets_by_ref.setdefault(comp.source_ref or comp.ref_prefix, set()).update(nets)
+        if _is_board_boundary(comp):
+            boundary_nets.update(nets)
+    all_nets = set().union(*nets_by_ref.values()) if nets_by_ref else set()
+    for net in sorted(declared):
+        entry = declared[net]
+        if net not in all_nets:
+            messages.append(ValidationMessage(
+                category="electrical", code="external-pullup-unknown-net", level="error", subject=net,
+                message=f"external_pullups names net '{net}', which no component in the design uses",
+                suggestion="Fix the net name or remove it from external_pullups.",
+            ))
+            continue
+        if net not in boundary_nets:
+            messages.append(ValidationMessage(
+                category="electrical", code="external-pullup-not-at-boundary", level="error", subject=net,
+                message=(
+                    f"external_pullups declares '{net}' as pulled up off-board, but no connector carries it "
+                    "off this board"
+                ),
+                suggestion="Route the net to a connector, or add on-board pull-ups instead of declaring them external.",
+            ))
+            continue
+        rail = f" to {entry['rail']}" if entry.get("rail") else ""
+        messages.append(ValidationMessage(
+            category="electrical", code="external-pullup-declared", level="info", subject=net,
+            message=f"Pull-up on '{net}' is provided off-board{rail} by: {entry['provided_by']}",
+            suggestion="Confirm the off-board pull-up value against the bus speed and capacitance of the final system.",
+        ))
+    return messages
+
+
+def _is_board_boundary(comp: ComponentDef) -> bool:
+    """Return True for parts that carry nets off the board (connectors, card edges)."""
+    return str(comp.category or "").lower() == "connector" or str(comp.ref_prefix or "").upper() == "J"
 
 
 def _validate_shared_net_interfaces(compiled: CompiledDesign) -> list[ValidationMessage]:
@@ -1833,7 +1888,10 @@ def validate_design(
             message=f"Invalid authored current cases: {exc}",
         ))
 
-    validator_results = list(run_validation_checks(compiled.components))
+    categories["electrical"].extend(_validate_external_pullups(compiled))
+    validator_results = list(
+        run_validation_checks(compiled.components, external_pullup_nets=external_pullup_nets(compiled.ir))
+    )
     for result in validator_results:
         for issue in result.issues:
             categories["electrical"].append(
@@ -2826,7 +2884,9 @@ def _generate_artifacts_in_place(
         evidence_by_ref = {}
     report.evidence_manifest = evidence_manifest_path.name
     evidence_ledger.write(output_path)
-    canonical_spec_path.write_text(spec_to_yaml_text(compiled.ir.to_dict()), encoding="utf-8", newline="")
+    canonical_spec_path.write_text(
+        spec_to_yaml_text(_canonical_spec_for_output(compiled.ir, output_path)), encoding="utf-8", newline=""
+    )
     ir_path.write_text(json.dumps(compiled.ir.to_dict(), indent=2), encoding="utf-8", newline="")
     report_path.write_text(json.dumps(report.to_dict(), indent=2), encoding="utf-8", newline="")
 
@@ -3002,7 +3062,15 @@ def _generate_artifacts_in_place(
         else:
             result["valid"] = False
             result["verification_status"] = "failed"
-            raise ValueError(f"Final KiCad ERC found {erc_result.errors} error(s)")
+            erc_payload = _erc_report_payload(result["erc"], output_path)
+            _contained_output_path(output_path, ERC_REPORT_FILENAME).write_text(
+                json.dumps(erc_payload, indent=2) + "\n", encoding="utf-8", newline=""
+            )
+            raise KiCadVerificationError(
+                f"Final KiCad ERC found {erc_result.errors} error(s): {_erc_error_digest(erc_payload)}"
+                f" (details: {ERC_REPORT_FILENAME})",
+                erc=erc_payload,
+            )
 
     from .evidence import EvidenceSource
 
@@ -3192,8 +3260,88 @@ def _merge_append_only_log(staged: Path, live: Path) -> None:
         os.fsync(handle.fileno())
 
 
+ERC_REPORT_FILENAME = "erc_report.json"
+
+
+def _canonical_spec_for_output(ir: DesignIR, output_dir: Path) -> dict[str, Any]:
+    """Canonical spec whose ``components_db`` still resolves from the output.
+
+    The authored path is relative to the source spec; canonical_spec.yaml lives
+    in the output directory, so the path is re-expressed relative to it (the
+    staging directory is a sibling of the output, so the result is identical).
+    """
+    canonical = ir.to_dict()
+    if canonical.get("components_db") and ir.source_path:
+        from .project_spec import resolve_components_db_path
+
+        try:
+            resolved = resolve_components_db_path(ir.components_db, ir.source_path)
+            if resolved is not None:
+                canonical["components_db"] = Path(os.path.relpath(resolved, Path(output_dir).resolve())).as_posix()
+        except (FileNotFoundError, ValueError):
+            # Resolution already succeeded during compile; a relpath across
+            # drives (ValueError) keeps the authored value rather than failing.
+            pass
+    return canonical
+
+
+class KiCadVerificationError(ValueError):
+    """Final KiCad ERC rejected the generated schematic.
+
+    Carries the full ERC result so callers (CLI JSON, MCP, workflows) can show
+    which violations blocked generation instead of only a count.
+    """
+
+    def __init__(self, message: str, *, erc: dict[str, Any]):
+        super().__init__(message)
+        self.erc = erc
+
+
+def _erc_report_payload(erc: dict[str, Any], output_dir: Path) -> dict[str, Any]:
+    """Return an ERC result whose schematic path survives the staging directory."""
+    payload = copy.deepcopy(erc)
+    schematic = str(payload.get("schematic") or "")
+    if schematic:
+        try:
+            payload["schematic"] = Path(schematic).resolve().relative_to(Path(output_dir).resolve()).as_posix()
+        except ValueError:
+            payload["schematic"] = Path(schematic).name
+    return payload
+
+
+def _erc_error_digest(erc: dict[str, Any], limit: int = 3) -> str:
+    """Summarize blocking ERC violations by type, e.g. ``pin_to_pin x4``."""
+    counts: dict[str, int] = {}
+    for violation in erc.get("violations") or []:
+        if str(violation.get("severity", "")).lower() != "error":
+            continue
+        key = str(violation.get("type") or violation.get("description") or "unknown")
+        counts[key] = counts.get(key, 0) + 1
+    if not counts:
+        return "no violation details reported"
+    ordered = sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+    parts = [f"{name} x{count}" for name, count in ordered[:limit]]
+    if len(ordered) > limit:
+        parts.append(f"+{len(ordered) - limit} more type(s)")
+    return ", ".join(parts)
+
+
 def _retain_failed_generation_logs(staging_dir: Path, output_dir: Path) -> None:
     """Keep failure diagnostics while never publishing partial deliverables."""
+    # The ERC report is the evidence for *why* KiCad rejected the run; it is a
+    # diagnostic (not a deliverable), so it is kept like the logs. A stale
+    # report from an earlier failure must not survive a run that failed for a
+    # different reason, so it is replaced or removed every time.
+    staged_erc = staging_dir / ERC_REPORT_FILENAME
+    live_erc = output_dir / ERC_REPORT_FILENAME
+    try:
+        if not live_erc.is_symlink() and not (live_erc.exists() and not live_erc.is_file()):
+            if staged_erc.is_file():
+                shutil.copyfile(staged_erc, live_erc)
+            else:
+                live_erc.unlink(missing_ok=True)
+    except OSError as exc:
+        _logger.warning("Could not retain ERC report in %s: %s", live_erc, exc)
     for name in ("circuit-weaver.log", "design.log"):
         staged = staging_dir / name
         if not staged.is_file():
@@ -3488,6 +3636,10 @@ def _generate_artifacts_transaction_locked(
         )
         result["files"] = [str(requested_output_path / path.relative_to(output_path)) for path in current_paths]
         result["project_state"] = project_state_manifest
+        # A successful run supersedes any failure evidence from an earlier one.
+        stale_erc = output_path / ERC_REPORT_FILENAME
+        if stale_erc.is_file() and not stale_erc.is_symlink():
+            stale_erc.unlink(missing_ok=True)
         return result
     except BaseException:
         _retain_failed_generation_logs(staging_path, output_path)
@@ -3676,14 +3828,23 @@ def _simple_yaml_dump(value: Any, indent: int = 0) -> str:
 def spec_to_yaml_text(spec: dict[str, Any]) -> str:
     import yaml
 
-    return yaml.safe_dump(spec, sort_keys=False, allow_unicode=False)
+    # Runtime-only keys (``_source_path``) describe where a spec was loaded
+    # from; they are never part of an authored or canonical spec on disk.
+    public = {key: value for key, value in spec.items() if not str(key).startswith("_")}
+    return yaml.safe_dump(public, sort_keys=False, allow_unicode=False)
 
 
 def _load_spec_file(path: str | Path) -> dict[str, Any]:
     path = Path(path)
     if path.suffix.lower() == ".json":
-        return json.loads(path.read_text(encoding="utf-8"))
-    return _parse_yaml(path)
+        spec = json.loads(path.read_text(encoding="utf-8"))
+    else:
+        spec = _parse_yaml(path)
+    if isinstance(spec, dict):
+        # Lets a relative ``components_db`` (or a sibling components.json)
+        # resolve against the spec's own directory rather than the caller's cwd.
+        spec.setdefault("_source_path", str(path.resolve()))
+    return spec
 
 
 def _load_patch_file(path: str | Path) -> dict[str, Any]:
@@ -4857,7 +5018,12 @@ def _main_dispatch(args, log_workflow_step):  # noqa: C901  # large CLI dispatch
             )
         except ValueError as exc:
             message = str(exc)
-            _print_json({"status": "error", "valid": False, "message": message})
+            payload: dict[str, Any] = {"status": "error", "valid": False, "message": message}
+            erc = getattr(exc, "erc", None)
+            if isinstance(erc, dict):
+                payload["erc"] = erc
+                payload["erc_report"] = str(Path(args.output) / ERC_REPORT_FILENAME)
+            _print_json(payload)
             raise SystemExit(2) from None
         if auto_source and "auto_source_summary" in result:
             s = result["auto_source_summary"]
