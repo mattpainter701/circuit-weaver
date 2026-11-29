@@ -679,7 +679,11 @@ def _validate_component_resolution(
     try:
         from .footprint_lib import KiCadFootprintLibrary
 
-        fp_lib = KiCadFootprintLibrary()
+        # A spec loaded from disk may own footprint libraries through an
+        # fp-lib-table beside it (KiCad's project table); search those too.
+        source_path = getattr(compiled.ir, "source_path", "") or ""
+        project_root = Path(source_path).resolve().parent if source_path else None
+        fp_lib = KiCadFootprintLibrary(project_root=project_root)
     except Exception:
         fp_lib = None
 
