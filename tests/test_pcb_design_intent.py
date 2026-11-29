@@ -24,7 +24,7 @@ def intent(monkeypatch):
     monkeypatch.setattr("circuit_weaver.design_loader.compile_design_ir", lambda *a, **k: SimpleNamespace(
         components=[owner, support], ir=SimpleNamespace(pcb_constraints=constraints)))
     monkeypatch.setattr("circuit_weaver.placement_pipeline.build_placement_inventory",
-                        lambda components: SimpleNamespace(components=components))
+                        lambda components, **_kwargs: SimpleNamespace(components=components))
     footprints = [
         {"ref": "U1", "footprint": "IC", "pads": [{"number": "1", "net": "VIN"}, {"number": "2", "net": "GND"}]},
         {"ref": "C1", "footprint": "C_0402", "pads": [{"number": "1", "net": "GND"}, {"number": "2", "net": "VIN"}]},

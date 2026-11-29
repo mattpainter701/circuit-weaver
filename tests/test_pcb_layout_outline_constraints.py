@@ -82,7 +82,7 @@ def _patch_design_intent_dependencies(monkeypatch, components):
     monkeypatch.setattr(
         placement_pipeline,
         "build_placement_inventory",
-        lambda values: SimpleNamespace(components=values),
+        lambda values, **_kwargs: SimpleNamespace(components=values),
     )
 
 
