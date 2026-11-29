@@ -4328,6 +4328,11 @@ def main() -> None:
     build_p.add_argument("--height", type=float, default=60.0, help="Rectangular board height in mm")
     build_p.add_argument("--copper-layers", type=int, choices=[2, 4], default=2,
                          help="Number of copper layers (2 or 4; default: 2)")
+    build_p.add_argument(
+        "--edge-margin", type=float, default=5.0,
+        help="Border kept free when seeding footprint positions (default 5 mm). Lower it for boards whose parts "
+             "must reach the edge, e.g. card-edge fingers; place-pcb and DRC still govern final clearance",
+    )
     build_p.add_argument("--clearance", type=float, help="Explicit default clearance in mm for a new prototype project")
     build_p.add_argument("--minimum-drill", type=float, help="Explicit minimum drill in mm for a new prototype project")
     build_p.add_argument("--overwrite", action="store_true")
@@ -5733,7 +5738,7 @@ def _main_dispatch(args, log_workflow_step):  # noqa: C901  # large CLI dispatch
             copper_layers=args.copper_layers,
             clearance_mm=args.clearance, minimum_drill_mm=args.minimum_drill,
             overwrite=args.overwrite, kicad_python_path=args.kicad_python_path,
-            project_root=args.project_root,
+            project_root=args.project_root, edge_margin_mm=args.edge_margin,
         )))
         _print_json(result)
         raise SystemExit(0 if result["status"] == "ok" else 1)

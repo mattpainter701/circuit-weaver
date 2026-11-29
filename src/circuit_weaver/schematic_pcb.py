@@ -390,6 +390,7 @@ def _pack_components(
     width_mm: float,
     height_mm: float,
     library: KiCadFootprintLibrary | None = None,
+    edge_margin_mm: float = 5.0,
 ) -> dict[str, Any]:
     library = library or KiCadFootprintLibrary()
     items: list[tuple[float, float, float, float, dict[str, Any]]] = []
@@ -398,7 +399,11 @@ def _pack_components(
         if geometry.source == "heuristic" or geometry.confidence == "heuristic":
             raise ValueError(f"{component['reference']}: footprint geometry is not locally verified")
         items.append((geometry.width_mm, geometry.height_mm, geometry.center_x_mm, geometry.center_y_mm, component))
-    margin = 5.0
+    # Seed positions only: place-pcb performs the real placement and DRC
+    # enforces copper-to-edge clearance. The default keeps a generous 5 mm
+    # border; boards whose parts must reach the edge (card-edge fingers,
+    # edge-launch connectors) pass a smaller, explicit margin.
+    margin = float(edge_margin_mm)
     gaps = (3.0, 1.5, 1.0, 0.5)
     ordered = sorted(items, key=lambda item: (-item[1], -item[0], item[4]["reference"]))
     oversized = [
@@ -638,6 +643,7 @@ def schematic_to_pcb(
     overwrite: bool = False,
     kicad_python_path: str | Path | None = None,
     project_root: str | Path | None = None,
+    edge_margin_mm: float = 5.0,
 ) -> dict[str, Any]:
     """Create and validate a review-only pad-bearing PCB from a real schematic."""
     source = Path(schematic_path).expanduser().resolve()
@@ -757,8 +763,11 @@ def schematic_to_pcb(
                 )
             footprint_library = KiCadFootprintLibrary(project_root=project)
             model = _parse_netlist(netlist, footprint_library)
+            if not 0.0 <= float(edge_margin_mm) <= min(float(width_mm), float(height_mm)) / 2:
+                raise ValueError("edge_margin_mm must be between 0 and half the smaller board dimension")
             seed_packing = _pack_components(
-                model["components"], float(width_mm), float(height_mm), footprint_library
+                model["components"], float(width_mm), float(height_mm), footprint_library,
+                edge_margin_mm=float(edge_margin_mm),
             )
             worker_timeout = _native_build_timeout_seconds(len(model["components"]), sheet_count)
             staged_board = staging / target.name
