@@ -178,7 +178,7 @@ def test_generate_from_components_blocks_placement_readiness_for_direct_call(tmp
         )
     ]
 
-    monkeypatch.setattr(generator_module, "run_validation_checks", lambda _components: fake_results)
+    monkeypatch.setattr(generator_module, "run_validation_checks", lambda _components, **_kwargs: fake_results)
     monkeypatch.setattr(
         generator_module,
         "allocate_sheets",
@@ -210,7 +210,7 @@ def test_generate_from_components_readiness_gate_override_allows_debug_emit(tmp_
         )
     ]
 
-    monkeypatch.setattr(generator_module, "run_validation_checks", lambda _components: fake_results)
+    monkeypatch.setattr(generator_module, "run_validation_checks", lambda _components, **_kwargs: fake_results)
     monkeypatch.setattr(
         generator_module,
         "allocate_sheets",

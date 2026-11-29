@@ -127,11 +127,15 @@ def _resolve_project_from_spec(
 
     Returns the component list, metadata dict, and validation results.
     """
+    from .design_ir import _normalize_external_pullups
     from .project_spec import resolve_project_spec
     from .validator import run_validation_checks
 
     components, metadata = resolve_project_spec(spec, enrich_parts=enrich_parts)
-    validation_results = run_validation_checks(components) if components else []
+    external = [net for entry in _normalize_external_pullups(spec.get("external_pullups")) for net in entry["nets"]]
+    validation_results = (
+        run_validation_checks(components, external_pullup_nets=external) if components else []
+    )
     return components, metadata, validation_results
 
 

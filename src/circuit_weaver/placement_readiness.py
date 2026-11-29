@@ -40,7 +40,10 @@ if TYPE_CHECKING:
 _PROMOTE_CODES: dict[str, str] = {
     "single-pin-net": "Connect the dangling net or mark it as an explicit no-connect.",
     "undriven-net": "Add an output driver or passive pull for this net.",
-    "i2c-missing-pullup": "Add an i2c_bus PULLUPS_ONLY block, or declare external pull-ups.",
+    "i2c-missing-pullup": (
+        "Add an i2c_bus PULLUPS_ONLY block, or list the nets under external_pullups "
+        "(with provided_by) when the host or another board supplies them."
+    ),
     "spi-floating-cs": "Drive this chip-select pin from an MCU GPIO or tie it through a strap.",
     "uart-unpaired": "Add the matching RX/TX net or declare the unused side an explicit no-connect.",
     "floating-enable": "Tie the enable pin to VIN via a pull-up, or add it to explicit_no_connects.",
