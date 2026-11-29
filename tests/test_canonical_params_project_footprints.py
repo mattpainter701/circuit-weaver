@@ -61,6 +61,15 @@ def test_canonical_spec_round_trips_component_pin_overrides() -> None:
 
 
 def test_validation_resolves_footprints_from_project_fp_lib_table(tmp_path: Path, monkeypatch) -> None:
+    # Run as a machine without KiCad (CI): no system roots, no global tables.
+    # Project libraries must still be searched and still be authoritative.
+    from circuit_weaver import footprint_lib
+
+    monkeypatch.setattr(footprint_lib, "_KICAD_FOOTPRINT_PATHS", {})
+    monkeypatch.setattr(footprint_lib, "_global_library_table_entries", lambda *_a, **_k: {})
+    for name in ("KICAD_FOOTPRINT_DIR", "KICAD10_FOOTPRINT_DIR", "KICAD9_FOOTPRINT_DIR", "KICAD8_FOOTPRINT_DIR"):
+        monkeypatch.delenv(name, raising=False)
+
     project = tmp_path / "proj"
     (project / "CWTEST_LIB.pretty").mkdir(parents=True)
     (project / "CWTEST_LIB.pretty" / "CWTEST_FP.kicad_mod").write_text(FOOTPRINT, encoding="utf-8")
@@ -83,8 +92,9 @@ def test_validation_resolves_footprints_from_project_fp_lib_table(tmp_path: Path
     assert "unresolved-component" not in _codes(report)
     assert "footprint-library-missing" not in _codes(report)
 
-    # The same footprint name without the project table is still reported.
-    (project / "fp-lib-table").unlink()
+    # A footprint missing from a library the project table names is reported,
+    # even with no system KiCad libraries to search.
+    (project / "CWTEST_LIB.pretty" / "CWTEST_FP.kicad_mod").unlink()
     report = validate_design(
         _load_spec_file(spec_path), check_determinism=False, use_kicad=False, check_native_export=False
     )

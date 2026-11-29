@@ -670,6 +670,20 @@ def _validate_block_definitions(ir: DesignIR) -> tuple[list[ValidationMessage], 
     return structural, electrical
 
 
+def _footprint_library_is_searchable(fp_lib, footprint: str) -> bool:
+    """Whether a missing ``Lib:Name`` footprint can be judged missing on this machine.
+
+    System KiCad libraries make every nickname judgeable. Without them (a CI
+    runner, a machine with only project libraries) a nickname the project's own
+    fp-lib-table names is still authoritative: a footprint missing from it is
+    missing, not unknown.
+    """
+    if fp_lib.roots:
+        return True
+    nickname = footprint.split(":", 1)[0] if ":" in footprint else ""
+    return bool(nickname) and nickname in fp_lib.project_libraries
+
+
 def _validate_component_resolution(
     compiled: CompiledDesign,
 ) -> tuple[list[ValidationMessage], list[ValidationMessage]]:
@@ -740,13 +754,17 @@ def _validate_component_resolution(
         elif (
             primary.footprint
             and fp_lib
-            and fp_lib.roots
+            and _footprint_library_is_searchable(fp_lib, qualify_footprint(primary.footprint))
             and not fp_lib.footprint_exists(qualify_footprint(primary.footprint))
         ):
             from .footprint_lib import custom_footprint_suggestion, official_kicad_footprint_url
 
-            roots = ", ".join(str(root) for root in fp_lib.roots[:2])
-            if len(fp_lib.roots) > 2:
+            searched = [str(root) for root in fp_lib.roots]
+            project_library = fp_lib.project_libraries.get(qualify_footprint(primary.footprint).split(":", 1)[0])
+            if project_library is not None:
+                searched.insert(0, str(project_library))
+            roots = ", ".join(searched[:2])
+            if len(searched) > 2:
                 roots += ", ..."
             url = official_kicad_footprint_url(primary.footprint)
             implementation.append(
