@@ -89,6 +89,7 @@ def parse_gerber(path: str) -> dict:
 
     x_div = 10 ** result["format"]["x_decimal"] if result["format"] else 1e6
     y_div = 10 ** result["format"]["y_decimal"] if result["format"] else 1e6
+    x = y = 0.0
 
     # Aperture function tracking (TA precedes AD, TD clears)
     pending_aper_function = None
@@ -185,20 +186,24 @@ def parse_gerber(path: str) -> dict:
         elif "D01" in s:
             result["draw_count"] += 1
 
-        # -- Coordinate extraction --
-        cm = re.match(r"X(-?\d+)Y(-?\d+)", s)
-        if cm:
-            x = int(cm.group(1)) / x_div
-            y = int(cm.group(2)) / y_div
+        # Coordinate commands can omit an unchanged axis.
+        cm = re.match(r"^(?:G0[123])?(?:X(-?\d+))?(?:Y(-?\d+))?(?:[IJ].*)?(?:D0[123])?\*$", s)
+        if cm and (cm[1] is not None or cm[2] is not None):
+            form = result["format"] or {}
+            for axis, token, divisor in (("x", cm[1], x_div), ("y", cm[2], y_div)):
+                if token is None:
+                    continue
+                value = int(token)
+                if form.get("zero_omit") == "trailing":
+                    digits = form[f"{axis}_integer"] + form[f"{axis}_decimal"]
+                    value *= 10 ** max(0, digits - len(token.lstrip("-")))
+                if axis == "x":
+                    x = (x if form.get("notation") == "incremental" else 0) + value / divisor
+                else:
+                    y = (y if form.get("notation") == "incremental" else 0) + value / divisor
             cr = result["coordinate_range"]
-            if x < cr["x_min"]:
-                cr["x_min"] = x
-            if x > cr["x_max"]:
-                cr["x_max"] = x
-            if y < cr["y_min"]:
-                cr["y_min"] = y
-            if y > cr["y_max"]:
-                cr["y_max"] = y
+            cr["x_min"], cr["x_max"] = min(cr["x_min"], x), max(cr["x_max"], x)
+            cr["y_min"], cr["y_max"] = min(cr["y_min"], y), max(cr["y_max"], y)
 
     # Fix infinite values if no coordinates found
     for key in result["coordinate_range"]:
@@ -310,9 +315,19 @@ def parse_drill(path: str) -> dict:
 
     current_tool = None
     pending_aper_function = None
+    plating = None
+    precision = None
+    x = y = None
+    in_routed_slot = False
+    slot_pending = False
 
     for line in lines:
         line = line.strip()
+        precision_match = re.fullmatch(r";FILE_FORMAT=\d+:(\d+)", line)
+        if precision_match:
+            precision = int(precision_match[1])
+        if line in {";TYPE=PLATED", ";TYPE=NON_PLATED"}:
+            plating = "PTH" if line == ";TYPE=PLATED" else "NPTH"
 
         # Units
         if "METRIC" in line or "MOMM" in line.upper():
@@ -331,9 +346,9 @@ def parse_drill(path: str) -> dict:
             pending_aper_function = ta_match.group(1).strip()
 
         # Tool definition in header
-        tool_match = re.match(r"T(\d+)C(\d+\.?\d*)", line)
+        tool_match = re.match(r"T(\d+)(?:[FS]\d+(?:\.\d+)?)*C(\d*\.?\d+)", line)
         if tool_match:
-            tool_num = f"T{tool_match.group(1)}"
+            tool_num = f"T{int(tool_match.group(1))}"
             diameter = float(tool_match.group(2))
             if result["units"] == "inch":
                 diameter *= 25.4
@@ -341,6 +356,8 @@ def parse_drill(path: str) -> dict:
                 "diameter_mm": round(diameter, 4),
                 "hole_count": 0,
             }
+            if plating:
+                result["tools"][tool_num]["plating"] = plating
             if pending_aper_function:
                 result["tools"][tool_num]["aper_function"] = pending_aper_function
                 pending_aper_function = None
@@ -352,31 +369,47 @@ def parse_drill(path: str) -> dict:
         # Tool selection
         tool_sel = re.match(r"^(T\d+)$", line)
         if tool_sel:
-            current_tool = tool_sel.group(1)
+            current_tool = f"T{int(tool_sel.group(1)[1:])}"
             continue
 
-        # Drill hit
-        coord_match = re.match(r"X(-?\d+\.?\d*)Y(-?\d+\.?\d*)", line)
-        if coord_match and current_tool:
-            x = float(coord_match.group(1))
-            y = float(coord_match.group(2))
-            if result["units"] == "inch":
-                x *= 25.4
-                y *= 25.4
+        if line == "M15":
+            in_routed_slot = True
+            slot_pending = True
+            continue
+        if line in {"M16", "M17"}:
+            in_routed_slot = False
+            slot_pending = False
+            continue
 
+        # Coordinates are modal. An Altium routed slot counts once, on its
+        # first cutting move. G00 travel establishes position but is not a hit.
+        coord = re.findall(r"([XY])(-?\d+(?:\.\d*)?)", line)
+        if not coord or not line.startswith(("X", "Y", "G00", "G01", "G85")):
+            continue
+        for axis, value in coord:
+            position = float(value)
+            if precision is not None and "." not in value:
+                position /= 10**precision
+            if result["units"] == "inch":
+                position *= 25.4
+            if axis == "X":
+                x = position
+            else:
+                y = position
+        if x is None or y is None:
+            continue
+        is_hit = line.startswith(("X", "Y", "G85")) and not in_routed_slot
+        if in_routed_slot and line.startswith("G01") and slot_pending:
+            is_hit = True
+            slot_pending = False
+        if is_hit and current_tool:
             result["hole_count"] += 1
             if current_tool in result["tools"]:
                 result["tools"][current_tool]["hole_count"] += 1
-
+        if is_hit or in_routed_slot or line.startswith("G00"):
             cr = result["coordinate_range"]
-            if x < cr["x_min"]:
-                cr["x_min"] = x
-            if x > cr["x_max"]:
-                cr["x_max"] = x
-            if y < cr["y_min"]:
-                cr["y_min"] = y
-            if y > cr["y_max"]:
-                cr["y_max"] = y
+            cr["x_min"], cr["x_max"] = min(cr["x_min"], x), max(cr["x_max"], x)
+            cr["y_min"], cr["y_max"] = min(cr["y_min"], y), max(cr["y_max"], y)
 
     # Fix infinite values
     for key in result["coordinate_range"]:
@@ -392,6 +425,10 @@ def parse_drill(path: str) -> dict:
         result["type"] = "PTH"
     else:
         result["type"] = "unknown"
+
+    classifications = {tool["plating"] for tool in result["tools"].values() if "plating" in tool}
+    if classifications and result["type"] == "unknown":
+        result["type"] = classifications.pop() if len(classifications) == 1 else "mixed"
 
     # Extract layer span from FileFunction (e.g., "Plated,1,4,PTH" → layers 1-4)
     ff_match = re.match(r"(?:Non)?Plated,(\d+),(\d+)", file_func)
@@ -439,7 +476,7 @@ def identify_layer_type(filename: str, x2_attrs: dict) -> str:
     if inner_match:
         return f"In{inner_match.group(1)}.Cu"
     # Protel-style inner layers: .g1, .g2, .g3, .g4
-    protel_inner = re.search(r"\.g(\d+)$", name)
+    protel_inner = re.search(r"\.gp?(\d+)$", name)
     if protel_inner:
         layer_num = int(protel_inner.group(1))
         if layer_num >= 1:
@@ -563,7 +600,7 @@ def classify_drill_tools(drills: list[dict]) -> dict:
             dia = tool_info["diameter_mm"]
             aper = tool_info.get("aper_function", "")
 
-            if d.get("type") == "NPTH":
+            if tool_info.get("plating", d.get("type")) == "NPTH":
                 mounting_count += count
                 if count > 0:
                     mounting_tools.append({"diameter_mm": dia, "count": count, "type": "NPTH"})
@@ -606,10 +643,12 @@ def classify_drill_tools(drills: list[dict]) -> dict:
 def check_completeness(gerbers: list[dict], drills: list[dict],
                         job_info: dict | None = None) -> dict:
     """Check if all expected layers are present."""
+    drill_types = {d.get("type") for d in drills}
+    drill_types.update(tool.get("plating") for d in drills for tool in d.get("tools", {}).values())
     found_layers = set()
     for g in gerbers:
         lt = g.get("layer_type")
-        if lt and lt != "unknown":
+        if lt and lt != "unknown" and (lt != "Edge.Cuts" or g.get("draw_count", 0) > 0):
             found_layers.add(lt)
 
     expected_from_job = set()
@@ -627,8 +666,8 @@ def check_completeness(gerbers: list[dict], drills: list[dict],
             "expected_layers": sorted(expected_from_job),
             "missing": sorted(missing),
             "extra": sorted(extra),
-            "has_pth_drill": any(d.get("type") == "PTH" for d in drills),
-            "has_npth_drill": any(d.get("type") == "NPTH" for d in drills),
+            "has_pth_drill": "PTH" in drill_types,
+            "has_npth_drill": "NPTH" in drill_types,
             "complete": len(missing) == 0,
             "source": "gbrjob",
         }
@@ -641,9 +680,9 @@ def check_completeness(gerbers: list[dict], drills: list[dict],
         "found_layers": sorted(found_layers),
         "missing_required": sorted(required - found_layers),
         "missing_recommended": sorted(recommended - found_layers),
-        "has_pth_drill": any(d.get("type") == "PTH" for d in drills),
-        "has_npth_drill": any(d.get("type") == "NPTH" for d in drills),
-        "complete": len(required - found_layers) == 0 and any(d.get("type") == "PTH" for d in drills),
+        "has_pth_drill": "PTH" in drill_types,
+        "has_npth_drill": "NPTH" in drill_types,
+        "complete": len(required - found_layers) == 0 and "PTH" in drill_types,
         "source": "defaults",
     }
 
@@ -799,14 +838,19 @@ def compute_board_dimensions(gerbers: list[dict], job_info: dict | None) -> dict
             return {"width_mm": round(w, 2), "height_mm": round(h, 2),
                     "area_mm2": round(w * h, 1), "source": "gbrjob"}
 
-    for g in gerbers:
-        if g.get("layer_type") == "Edge.Cuts":
-            cr = g["coordinate_range"]
-            w = cr["x_max"] - cr["x_min"]
-            h = cr["y_max"] - cr["y_min"]
-            if w > 0 and h > 0:
-                return {"width_mm": round(w, 2), "height_mm": round(h, 2),
-                        "area_mm2": round(w * h, 1), "source": "edge_cuts_extents"}
+    profiles = [
+        g for g in gerbers if g.get("layer_type") == "Edge.Cuts" and g.get("draw_count", 0) > 0
+        and (g.get("profile_declared") or "profile" in g.get("x2_attributes", {}).get("FileFunction", "").lower()
+             or re.search(r"edge[_.]cuts", g["filename"], re.IGNORECASE))
+    ]
+    if len(profiles) == 1:
+        cr = profiles[0]["coordinate_range"]
+        scale = 25.4 if profiles[0].get("units") == "inch" else 1.0
+        w = (cr["x_max"] - cr["x_min"]) * scale
+        h = (cr["y_max"] - cr["y_min"]) * scale
+        if w > 0 and h > 0:
+            return {"width_mm": round(w, 2), "height_mm": round(h, 2),
+                    "area_mm2": round(w * h, 1), "source": "edge_cuts_extents"}
     return {}
 
 
@@ -1009,33 +1053,40 @@ def build_pad_summary(gerbers: list[dict], drill_class: dict) -> dict:
 # Main analysis
 # ---------------------------------------------------------------------------
 
-def analyze_gerbers(directory: str, full: bool = False) -> dict:
-    """Main analysis function for a gerber directory."""
+def analyze_gerbers(directory: str, full: bool = False, drill_files: tuple[Path, ...] = ()) -> dict:
+    """Analyze a Gerber folder with optional drill files from an adjacent folder."""
     gerber_dir = Path(directory)
-
-    # Find all gerber and drill files
-    gerber_files = sorted(gerber_dir.glob("*.gbr")) + sorted(gerber_dir.glob("*.g*"))
-    drill_files = sorted(gerber_dir.glob("*.drl"))
-    job_files = sorted(gerber_dir.glob("*.gbrjob"))
-
-    # Also pick up uppercase extensions
-    for ext in ("*.GBR", "*.GTL", "*.GBL", "*.GTS", "*.GBS", "*.GTO", "*.GBO",
-                "*.GKO", "*.GM1", "*.G1", "*.G2", "*.G3", "*.G4", "*.DRL"):
-        if ext == "*.DRL":
-            drill_files.extend(sorted(gerber_dir.glob(ext)))
-        else:
-            gerber_files.extend(sorted(gerber_dir.glob(ext)))
-
-    gerber_files = sorted(set(gerber_files))
-    gerber_files = [f for f in gerber_files
-                    if f.suffix.lower() not in (".drl", ".gbrjob", ".zip", ".pos")]
-    drill_files = sorted(set(drill_files))
+    source = sorted(path for path in gerber_dir.iterdir() if path.is_file())
+    gerber_files = [path for path in source if re.fullmatch(
+        r"\.(?:gbr|g[bt][lspot]|gko|gml|g(?:p|m)?\d+)", path.suffix.lower()
+    )]
+    drill_files = sorted(set(drill_files) | {
+        path for path in source if path.suffix.lower() == ".drl"
+        or (path.suffix.lower() == ".txt" and path.stem.lower().endswith(("roundholes", "slotholes"))
+            and path.read_bytes()[:256].lstrip().startswith(b"M48"))
+    })
+    job_files = [path for path in source if path.suffix.lower() == ".gbrjob"]
+    layer_reports = {}
+    for path in source:
+        if path.suffix.lower() == ".extrep":
+            layer_reports[path.stem.lower()] = dict(re.findall(
+                r"^[ \t]*(\.\w+)[ \t]+([^\r\n]+)", path.read_text(encoding="utf8", errors="replace").lower(),
+                re.MULTILINE,
+            ))
 
     # Parse
     gerbers = []
     for gf in gerber_files:
         try:
-            gerbers.append(parse_gerber(str(gf)))
+            layer = parse_gerber(str(gf))
+            role = layer_reports.get(gf.stem.lower(), {}).get(gf.suffix.lower(), "").strip()
+            if role and not layer["x2_attributes"].get("FileFunction"):
+                if role in {"board", "board outline", "profile"}:
+                    layer["layer_type"] = "Edge.Cuts"
+                    layer["profile_declared"] = True
+                elif role.startswith("mechanical") or role == "keep-out layer":
+                    layer["layer_type"] = "unknown"
+            gerbers.append(layer)
         except Exception as e:
             gerbers.append({"file": str(gf), "filename": gf.name, "error": str(e),
                             "layer_type": "unknown"})
@@ -1152,6 +1203,7 @@ def analyze_gerbers(directory: str, full: bool = False) -> dict:
         "generator": generator,
         "layer_count": layer_count,
         "board_dimensions": board_dims,
+        "profile_status": "dimensions_found" if board_dims else "dimensions_unverified",
         "statistics": {
             "gerber_files": len(gerbers),
             "drill_files": len(drills),
@@ -1204,11 +1256,12 @@ def main():
     parser.add_argument("directory", help="Path to gerber/drill file directory")
     parser.add_argument("--output", "-o", help="Output JSON file (default: stdout)")
     parser.add_argument("--compact", action="store_true", help="Compact JSON output")
+    parser.add_argument("--drill-file", action="append", type=Path, default=[])
     parser.add_argument("--full", action="store_true",
                         help="Include full pin-to-net connectivity data")
     args = parser.parse_args()
 
-    result = analyze_gerbers(args.directory, full=args.full)
+    result = analyze_gerbers(args.directory, full=args.full, drill_files=tuple(args.drill_file))
 
     indent = None if args.compact else 2
     output = json.dumps(result, indent=indent, default=str)

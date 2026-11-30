@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Analyze imported KiCad 10 boards with named nets and read Altium manufacturing sets with inner planes and split drill files. Circuit Weaver reports unavailable profile dimensions explicitly and omits KiCad history snapshots from import.
+- Run native ERC, DRC, and schematic parity on a KiCad import and export routing-only PNGs for review. [Imported board verification](docs/imported-board-verification.md)
+
 ## [0.38.0] - 2026-11-25
 
 ### Added

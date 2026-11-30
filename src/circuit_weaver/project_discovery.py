@@ -14,7 +14,7 @@ from .project_state import (
     project_state_path,
 )
 
-_IGNORED_DIRS = {STATE_DIR_NAME, ".git", "__pycache__", ".pytest_cache", ".ruff_cache", "node_modules"}
+_IGNORED_DIRS = {STATE_DIR_NAME, ".git", ".history", "__pycache__", ".pytest_cache", ".ruff_cache", "node_modules"}
 
 
 def _is_ignored(path: Path, root: Path) -> bool:

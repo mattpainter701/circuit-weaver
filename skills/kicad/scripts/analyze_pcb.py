@@ -312,6 +312,29 @@ def extract_nets(root: list) -> dict[int, str]:
     return nets
 
 
+def normalize_named_nets(root: list) -> None:
+    """Give KiCad 10 named nets stable local IDs for the existing analysis."""
+    if find_all(root, "net"):
+        return
+    version = get_value(root, "version") or "0"
+    if int(version) < 20260206:
+        return
+    copper = [node for kind in ("segment", "arc", "via", "zone") for node in find_all(root, kind)]
+    for footprint in find_all(root, "footprint"):
+        copper.extend(find_all(footprint, "pad"))
+        copper.extend(find_all(footprint, "zone"))
+    references = [(node, find_first(node, "net")) for node in copper]
+    names = sorted({net[1] for _, net in references if net and len(net) == 2 and net[1]})
+    ids = {name: index for index, name in enumerate(names, 1)}
+    for node, net in references:
+        if net and len(net) == 2:
+            name = net[1]
+            net[1:] = [str(ids.get(name, 0)), name]
+            if node[0] == "zone" and not find_first(node, "net_name"):
+                node.append(["net_name", name])
+    root.extend(["net", str(index), name] for name, index in ids.items())
+
+
 def extract_footprints(root: list) -> list[dict]:
     """Extract all placed footprints with pad details.
 
@@ -3542,6 +3565,7 @@ def analyze_pcb(path: str, *, proximity: bool = False) -> dict:
             assessment but adds computation time).
     """
     root = parse_file(path)
+    normalize_named_nets(root)
 
     layers = extract_layers(root)
     setup = extract_setup(root)
