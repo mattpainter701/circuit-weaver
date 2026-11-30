@@ -14,7 +14,7 @@ Thank you for your interest in contributing! This guide walks you through settin
 
 1. **Clone the repository:**
    ```bash
-   git clone https://github.com/yourusername/circuit-weaver.git
+   git clone https://github.com/mattpainter701/circuit-weaver.git
    cd circuit-weaver
    ```
 
@@ -217,7 +217,7 @@ Version numbers follow [semver](https://semver.org/): `major.minor.patch`
 
 ## Getting Help
 
-- **Issues:** Open a GitHub issue for bugs or feature requests
+- **Workflow problems:** Follow the [reporting and debugging guide](docs/reporting-problems.md) to capture a reproduction, find a matching issue, and verify a fix.
 - **Discussions:** Use GitHub Discussions for design questions
 - **Documentation:** Check `docs/` and inline docstrings first
 - **Community:** Reach out via issue or PR comments

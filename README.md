@@ -21,6 +21,23 @@
 
 ---
 
+## Try it on a board
+
+Circuit Weaver turns a hardware spec into a KiCad project you can inspect, change, and run through native design checks. MCP lets an AI client call the engine. The CLI and Python expose the same checkpointed workflow. If a routing run stops, the next session can read the saved stages, check artifact hashes, and resume. [Workflow and interfaces](docs/project-workflows.md)
+
+From a fresh clone with Python 3.10+ in a virtual environment, try the bundled sensor design in a new directory:
+
+```sh
+python -m pip install -e .
+python -m circuit_weaver start ./sensor-trial
+python -m circuit_weaver workflow run ./sensor-trial --stages validate generate
+python -m circuit_weaver workflow status ./sensor-trial
+```
+
+Inspect the generated schematic under `sensor-trial/output/` and the stage results in the status output. To see what the native tools can do next, open the **438-footprint Setpoint** board in KiCad. The sample includes the fixed placement, a partial route with one open connection, and the final copper that passed KiCad 10.0.4 DRC. [Download the boards and replay a route](samples/routing/README.md)
+
+Follow the [idea-to-production guide](docs/product-lifecycle.md) for fabrication files, MCU pin assignments, firmware and host-software bring-up, and the evidence needed for production release. When a step fails, [capture a reproducible report](docs/reporting-problems.md). The [product gap review](docs/product-gaps.md) tracks what still gets in the way.
+
 ## How It Works
 
 The repository also hosts [Weftline 16](asic/slot16/README.md), an experimental embedded processor built on the Slot16 ISA. Its [virtual board](asic/slot16/virtual-board.md) runs the encoder firmware on a desktop with Python.

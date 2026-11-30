@@ -7,6 +7,7 @@ projects and choose new/open in an interactive terminal. For automation:
 
 ```bash
 circuit-weaver runtime-info --json
+circuit-weaver runtime-info --issue-draft
 circuit-weaver library-access ADF4351 --project-root ./rf-project --json
 circuit-weaver start ./sensor --spec ./sensor.yaml --json
 circuit-weaver open ./sensor --json

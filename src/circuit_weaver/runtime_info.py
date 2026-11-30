@@ -297,6 +297,31 @@ def _mcp_tool_capabilities() -> list[dict[str, str]]:
     return tools
 
 
+def issue_draft() -> dict[str, Any]:
+    """Build a local worksheet. Only explicit scalar diagnostics cross into the report."""
+    native = _native_tools()
+    return {
+        "runtime": {
+            "circuit_weaver": _package_version(),
+            "python": sys.version.split()[0],
+            "platform": sys.platform,
+            "mcp_module_found": importlib.util.find_spec("mcp") is not None,
+            "tool_discovery": {
+                "kicad_python_candidate_found": native["kicad_python"]["found"],
+                "kicad_cli_found": native["kicad_cli"]["available"],
+                "java_found": native["java"]["available"],
+                "freerouting_command_found": native["freerouting"]["available"],
+            },
+        },
+        "stage_and_interface": "",
+        "minimal_steps_or_public_fixture": "",
+        "expected": "",
+        "observed_and_exit_code": "",
+        "reviewed_diagnostic_excerpt": "",
+        "workaround_or_fix_and_retest": "",
+    }
+
+
 def runtime_info(*, audit_external: bool = False) -> dict[str, Any]:
     """Return JSON-safe runtime, capability, skill provenance, and MCP details.
 
