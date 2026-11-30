@@ -1030,3 +1030,53 @@ def test_status_detects_missing_generated_artifact_and_offers_regeneration(tmp_p
     assert summary["next_actions"][0] == (
         f'circuit-weaver generate "{spec.resolve()}" -o "{output.resolve()}"'
     )
+
+
+def test_altium_bundle_groups_legacy_planes_modal_drills_and_empty_profile(tmp_path: Path) -> None:
+    source = tmp_path / "fab"
+    gerbers = source / "Gerber"
+    drills = source / "NC Drill"
+    gerbers.mkdir(parents=True)
+    drills.mkdir()
+    drawing = "%FSLAX44Y44*%\n%MOMM*%\nX100000Y100000D02*\nX200000Y200000D01*\nM02*\n"
+    for extension in ("GTL", "GBL", "GP1", "GP2", "GKO"):
+        (gerbers / f"board.{extension}").write_text(drawing, encoding="utf8")
+    (gerbers / "board.GM6").write_text("M02*\n", encoding="utf8")
+    (gerbers / "board.EXTREP").write_text(".GKO  Keep-Out Layer\n.GM6  Board\n", encoding="utf8")
+    (drills / "board-RoundHoles.TXT").write_text(
+        "M48\n;FILE_FORMAT=4:4\nMETRIC,TZ\n;TYPE=PLATED\nT1F00S00C0.25\n"
+        ";TYPE=NON_PLATED\nT2F00S00C0.60\n%\nT01\nX100000Y100000\nX110000\nT02\nY105000\nM30\n",
+        encoding="utf8",
+    )
+    (drills / "board-SlotHoles.TXT").write_text(
+        "M48\n;FILE_FORMAT=4:4\nMETRIC,TZ\n;TYPE=PLATED\nT3F00S00C0.60\n"
+        "%\nT03\nG00X130000Y104000\nM15\nG01X140000\nG01Y105000\nM16\nM30\n",
+        encoding="utf8",
+    )
+
+    result = import_design(source, project_dir=tmp_path / "review", analyze=True)
+    entries = list(result["analysis"]["results"].values())
+    assert len(entries) == 1
+    report = json.loads(Path(entries[0]["output"]).read_text(encoding="utf8"))
+    assert report["layer_count"] == 4
+    assert report["statistics"]["total_holes"] == 4
+    assert report["completeness"]["has_pth_drill"] and report["completeness"]["has_npth_drill"]
+    assert "Edge.Cuts" in report["completeness"]["missing_required"]
+    assert report["profile_status"] == "dimensions_unverified"
+    assert report["board_dimensions"] == {}
+    assert {drill["hole_count"] for drill in report["drills"]} == {1, 3}
+
+
+def test_ignores_kicad_local_history_and_guides_altium_conversion(tmp_path: Path) -> None:
+    source = tmp_path / "native"
+    _write_native_project(source)
+    history = source / ".history"
+    history.mkdir()
+    (history / "previous.kicad_pcb").write_text("(kicad_pcb)", encoding="utf8")
+    result = import_design(source)
+    assert sum(item["kind"] == "pcb" for item in result["sources"]) == 1
+    altium = tmp_path / "source.PrjPcb"
+    altium.touch()
+    with pytest.raises(ValueError, match="KiCad Manager.*--native-report"):
+        import_design(altium, project_dir=tmp_path / "unconverted")
+    assert not (tmp_path / "unconverted").exists()

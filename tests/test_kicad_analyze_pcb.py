@@ -182,3 +182,22 @@ def test_legitimate_routed_board_remains_complete(tmp_path: Path) -> None:
     assert result["verification_status"] == "unverified"
     assert result["statistics"]["routing_complete"] is True
     assert result["connectivity"]["routing_complete"] is True
+
+
+def test_kicad_10_named_nets_connect_tracks_pads_vias_and_zones(tmp_path: Path) -> None:
+    result = _analyze(tmp_path, """(kicad_pcb (version 20260206) (generator pcbnew)
+      (footprint "Local:Pad" (layer "F.Cu") (at 10 10) (property "Reference" "J1")
+        (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") (net "NetJ6_B5"))
+        (pad "2" smd rect (at 0 1) (size 1 1) (layers "F.Cu") (net "12")))
+      (segment (start 10 10) (end 11 10) (width 0.2) (layer "F.Cu") (net "NetJ6_B5"))
+      (via (at 11 10) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net "NetJ6_B5"))
+      (zone (net "NetJ6_B5") (layer "B.Cu"))
+    )""")
+    net = result["nets"]["NetJ6_B5"]
+    assert net != result["nets"]["12"]
+    routed = result["net_lengths"][0]
+    assert routed["net_number"] == net
+    assert routed["segment_count"] == routed["via_count"] == 1
+    assert result["footprints"][0]["connected_nets"] == ["12", "NetJ6_B5"]
+    assert result["zones"][0]["net"] == net
+    assert result["zones"][0]["net_name"] == "NetJ6_B5"

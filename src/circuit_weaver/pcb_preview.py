@@ -71,12 +71,37 @@ for i in range(poly.OutlineCount()):
     holes = [contour(poly.Hole(i, j)) for j in range(poly.HoleCount(i))]
     outlines.append({"points": contour(poly.Outline(i)), "holes": holes})
 box = poly.BBox()
-print("CW_PREVIEW_POLYGON=" + json.dumps({
+payload = {
     "version": pcbnew.Version(),
     "bounds": {"x": pcbnew.ToMM(box.GetX()), "y": pcbnew.ToMM(box.GetY()),
                "width": pcbnew.ToMM(box.GetWidth()), "height": pcbnew.ToMM(box.GetHeight())},
     "outlines": outlines,
-}))
+}
+if "--routing" in sys.argv:
+    def xy(point):
+        return [pcbnew.ToMM(point.x), pcbnew.ToMM(point.y)]
+
+    stack = list(board.GetEnabledLayers().CuStack())
+    layers = {layer: {"name": board.GetStandardLayerName(layer), "tracks": [], "vias": []}
+              for layer in stack}
+    for item in board.GetTracks():
+        if isinstance(item, pcbnew.PCB_VIA):
+            for layer in stack:
+                if not item.IsOnLayer(layer):
+                    continue
+                try:
+                    diameter = item.GetWidth(layer)
+                except TypeError:  # KiCad 8/9 via diameter was layer independent.
+                    diameter = item.GetWidth()
+                layers[layer]["vias"].append([xy(item.GetPosition()), pcbnew.ToMM(diameter),
+                                               pcbnew.ToMM(item.GetDrillValue())])
+            continue
+        track = {"start": xy(item.GetStart()), "end": xy(item.GetEnd()), "width": pcbnew.ToMM(item.GetWidth())}
+        if isinstance(item, pcbnew.PCB_ARC):
+            track.update(mid=xy(item.GetMid()), center=xy(item.GetCenter()))
+        layers[item.GetLayer()]["tracks"].append(track)
+    payload["routing"] = list(layers.values())
+print("CW_PREVIEW_POLYGON=" + json.dumps(payload))
 '''
 
 _LAYER_COLORS: dict[str, tuple[str, str]] = {
@@ -134,7 +159,9 @@ def _version(cli: str, timeout: float) -> tuple[str, int]:
     return version, int(match.group(1))
 
 
-def _run_native_polygon(board: Path, python_path: str | Path | None, timeout: float) -> dict[str, Any]:
+def _run_native_polygon(
+    board: Path, python_path: str | Path | None, timeout: float, *, routing: bool = False,
+) -> dict[str, Any]:
     from .kicad_bridge import find_kicad_python
 
     executable = find_kicad_python(python_path)
@@ -144,8 +171,10 @@ def _run_native_polygon(board: Path, python_path: str | Path | None, timeout: fl
         helper.write(_NATIVE_POLYGON_SCRIPT)
         helper_path = Path(helper.name)
     try:
-        process = subprocess.run([executable, str(helper_path), str(board)], capture_output=True,
-                                 text=True, timeout=timeout)
+        command = [executable, str(helper_path), str(board)]
+        if routing:
+            command.append("--routing")
+        process = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
     finally:
         helper_path.unlink(missing_ok=True)
     for line in reversed(process.stdout.splitlines()):

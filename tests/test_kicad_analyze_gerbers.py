@@ -201,3 +201,17 @@ def test_drill_without_same_coordinates_is_not_claimed_aligned() -> None:
 
 def test_packaged_analyzer_copy_is_identical() -> None:
     assert ANALYZER_PATH.read_bytes() == BUNDLED_ANALYZER_PATH.read_bytes()
+
+
+def test_explicit_inch_profile_dimensions_use_modal_coordinates(tmp_path: Path) -> None:
+    gerbers = tmp_path / "gerbers"
+    gerbers.mkdir()
+    (gerbers / "board-Edge_Cuts.gbr").write_text(
+        "%FSLAX24Y24*%\n%MOIN*%\n%TF.FileFunction,Profile,NP*%\n"
+        "X0Y0D02*\nX10000D01*\nY5000D01*\nX0D01*\nY0D01*\nM02*\n",
+        encoding="utf8",
+    )
+    report = ANALYZER.analyze_gerbers(str(gerbers))
+    assert report["profile_status"] == "dimensions_found"
+    assert report["board_dimensions"]["width_mm"] == 25.4
+    assert report["board_dimensions"]["height_mm"] == 12.7

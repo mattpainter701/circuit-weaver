@@ -42,7 +42,7 @@ from .project_state import (
     write_json_atomic,
 )
 
-_IGNORED_DIRS = {STATE_DIR_NAME, ".git", "__pycache__", ".pytest_cache", ".ruff_cache", "node_modules"}
+_IGNORED_DIRS = {STATE_DIR_NAME, ".git", ".history", "__pycache__", ".pytest_cache", ".ruff_cache", "node_modules"}
 _SHEET_FILE_RE = re.compile(r'\(property\s+"Sheetfile"\s+"([^"]+)"', re.IGNORECASE)
 _WINDOWS_RESERVED_NAMES = {
     "aux",
@@ -252,7 +252,7 @@ def inventory_design(source_root: str | Path, project_root: str | Path) -> list[
 def _project_kind(records: list[dict[str, Any]]) -> str:
     kinds = {record["kind"] for record in records}
     has_kicad = bool(kinds & {"kicad_project", "schematic", "pcb"})
-    has_gerbers = bool(kinds & {"gerber", "drill", "gerber_job"})
+    has_gerbers = bool(kinds & {"gerber", "drill", "gerber_job", "gerber_layer_report"})
     if has_kicad and has_gerbers:
         return "imported_mixed"
     if has_kicad:
@@ -398,6 +398,14 @@ def _restore_quarantined_analysis(quarantine: tuple[Path, Path] | None) -> None:
         os.replace(backup, analysis_dir)
 
 
+_ALTIUM_CONVERSION_GUIDANCE = (
+    "Convert the original .PrjPcb with KiCad Manager's File > Import Non-KiCad Project > Altium Project "
+    "into a separate directory. Keep the importer report, confirm the copper and Edge.Cuts layer mappings, "
+    "then run import-design <converted project directory> --analyze and "
+    "analyze-design <converted .kicad_pro> --native-report <verification.json> [--import-report <report.txt>]."
+)
+
+
 def import_design(
     source: str | Path,
     *,
@@ -412,6 +420,8 @@ def import_design(
     source_path = Path(source).expanduser().resolve()
     if not source_path.exists():
         raise FileNotFoundError(f"Import source does not exist: {source_path}")
+    if source_path.suffix.casefold() in {".prjpcb", ".schdoc", ".pcbdoc"}:
+        raise ValueError(_ALTIUM_CONVERSION_GUIDANCE)
     root = Path(project_dir).expanduser().resolve() if project_dir else _default_project_root(source_path).resolve()
     root.mkdir(parents=True, exist_ok=True)
 
@@ -453,6 +463,10 @@ def import_design(
             records.insert(0, archive_record)
         analyzable = [record for record in records if record["kind"] != "source_archive"]
         if not analyzable:
+            if scan_root.is_dir() and any(
+                asset.suffix.casefold() == ".prjpcb" for asset in scan_root.rglob("*")
+            ):
+                raise ValueError(_ALTIUM_CONVERSION_GUIDANCE)
             raise ValueError(
                 f"No supported KiCad, PCB, Gerber, drill, or netlist files found in {source_path}"
             )
@@ -721,6 +735,7 @@ def _run_analyzer(
     output_path: Path,
     *,
     timeout: float,
+    drill_files: tuple[Path, ...] = (),
 ) -> dict[str, Any]:
     output_path.parent.mkdir(parents=True, exist_ok=True)
     temporary = output_path.with_name(f".{output_path.name}.{uuid.uuid4().hex}.tmp")
@@ -740,6 +755,8 @@ def _run_analyzer(
                 str(temporary),
                 "--compact",
             ]
+            for drill_file in drill_files:
+                command.extend(("--drill-file", str(drill_file)))
             completed = subprocess.run(
                 command,
                 capture_output=True,
@@ -848,13 +865,21 @@ def _analysis_jobs(state_sources: list[dict[str, Any]], root: Path) -> list[dict
             }
         )
 
-    gerber_records = [
-        record for record in state_sources if record.get("kind") in {"gerber", "drill", "gerber_job"}
-    ]
+    artwork_kinds = {"gerber", "drill", "gerber_job", "gerber_layer_report"}
+    gerber_records = [record for record in state_sources if record.get("kind") in artwork_kinds]
     by_directory: dict[Path, list[dict[str, Any]]] = {}
     for record in gerber_records:
         path = _asset_path(record, root)
         by_directory.setdefault(path.parent, []).append(record)
+    for directory, records in list(by_directory.items()):
+        if directory.name.casefold() != "nc drill" or any(record["kind"] != "drill" for record in records):
+            continue
+        siblings = [
+            sibling for sibling in by_directory
+            if sibling.parent == directory.parent and sibling.name.casefold() == "gerber"
+        ]
+        if len(siblings) == 1:
+            by_directory[siblings[0]].extend(by_directory.pop(directory))
     for directory, records in sorted(by_directory.items(), key=lambda item: str(item[0]).casefold()):
         jobs.append(
             {
@@ -863,6 +888,10 @@ def _analysis_jobs(state_sources: list[dict[str, Any]], root: Path) -> list[dict
                 "script": "analyze_gerbers.py",
                 "input": directory,
                 "records": records,
+                "drill_files": tuple(
+                    path for record in records if record["kind"] == "drill"
+                    and (path := _asset_path(record, root)).parent != directory
+                ),
             }
         )
     return jobs
@@ -909,7 +938,8 @@ def analyze_design(
             ):
                 entry = {**prior, "cached": True}
             else:
-                entry = _run_analyzer(job["script"], job["input"], output, timeout=timeout)
+                options = {"drill_files": job["drill_files"]} if job.get("drill_files") else {}
+                entry = _run_analyzer(job["script"], job["input"], output, timeout=timeout, **options)
                 if not isinstance(entry, dict):
                     raise TypeError("Analyzer runner result must be an object")
                 entry["output_sha256"] = _json_object_sha256(output)

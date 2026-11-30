@@ -4231,6 +4231,12 @@ def main() -> None:
     )
     analyze_design_p.add_argument("--timeout", type=float, default=300.0, help="Per-analyzer timeout in seconds")
 
+    analyze_design_p.add_argument(
+        "--native-report", help="Run KiCad ERC, DRC and schematic parity on a .kicad_pro and save this JSON",
+    )
+    analyze_design_p.add_argument("--import-report", help="Optional conversion report text for --native-report")
+    analyze_design_p.add_argument("--kicad-cli-path", help="Explicit KiCad CLI executable for --native-report")
+
     status_p = subparsers.add_parser("status", help="Show durable project state and the next safe actions")
     status_p.add_argument("project", help="Project directory or a file inside the project")
     status_p.add_argument("--json", dest="json_output", action="store_true", default=False)
@@ -4333,11 +4339,11 @@ def main() -> None:
         "preview-pcb", help="Draw a board preview from actual KiCad copper and footprint geometry"
     )
     preview_p.add_argument("kicad_pcb", help="Source .kicad_pcb with a closed Edge.Cuts outline")
-    preview_p.add_argument("--output", "-o", required=True, help="Standalone .svg output")
+    preview_p.add_argument("--output", "-o", required=True, help="Standalone .svg output, or .png for routing")
     preview_p.add_argument("--side", choices=["front", "back"], default="front")
     preview_p.add_argument(
-        "--appearance", choices=["layers", "assembly"], default="layers",
-        help="Render native vector layers (default) or a self-contained assembly view with embedded models",
+        "--appearance", choices=["layers", "assembly", "routing"], default="layers",
+        help="Render native layers, an assembly view with embedded models, or a layered routing PNG",
     )
     preview_p.add_argument(
         "--render-3d", action="store_true",
@@ -5608,6 +5614,17 @@ def _main_dispatch(args, log_workflow_step):  # noqa: C901  # large CLI dispatch
 
     if args.command == "analyze-design":
         try:
+            if args.native_report:
+                from .import_verification import verify_import
+
+                result = verify_import(
+                    args.project, args.native_report, import_report=args.import_report,
+                    kicad_cli=args.kicad_cli_path, timeout=args.timeout,
+                )
+                _print_json(result)
+                raise SystemExit(2 if result["status"] == "review_required" else 0)
+            if args.import_report or args.kicad_cli_path:
+                raise ValueError("--import-report and --kicad-cli-path require --native-report")
             from .design_import import analyze_design
 
             result = analyze_design(
@@ -5736,6 +5753,16 @@ def _main_dispatch(args, log_workflow_step):  # noqa: C901  # large CLI dispatch
 
     if args.command == "preview-pcb":
         from .workflow_cli import native_stage
+
+        if args.appearance == "routing":
+            from .routing_preview import render_routing_png
+
+            result = _run_with_stderr_capture(lambda: render_routing_png(
+                args.kicad_pcb, args.output, kicad_python_path=args.kicad_python_path,
+                timeout=args.timeout, overwrite=args.overwrite,
+            ))
+            _print_json(result)
+            raise SystemExit(0 if result["status"] == "ok" else 1)
 
         if args.appearance == "assembly":
             from .pcb_assembly_preview import render_board_assembly

@@ -48,6 +48,7 @@ _STATE_SEARCH_IGNORED_DIRS = frozenset(
     {
         ".git",
         ".hg",
+        ".history",
         ".mypy_cache",
         ".pytest_cache",
         ".ruff_cache",
@@ -71,7 +72,17 @@ def manufacturing_artwork_kind(path: str | Path) -> str | None:
     treating every arbitrary ``.g*`` file as manufacturing artwork.
     """
 
-    suffix = Path(path).suffix.casefold()
+    path = Path(path)
+    suffix = path.suffix.casefold()
+    if suffix == ".txt" and path.stem.casefold().endswith(("roundholes", "slotholes")):
+        try:
+            with path.open("rb") as stream:
+                if stream.read(256).lstrip().startswith(b"M48"):
+                    return "drill"
+        except OSError:
+            return None
+    if suffix == ".extrep":
+        return "gerber_layer_report"
     if suffix == ".drl":
         return "drill"
     if suffix == ".gbrjob":
