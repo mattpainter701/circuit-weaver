@@ -1,0 +1,24 @@
+# What would make Circuit Weaver easier to adopt and trust?
+
+Review date: 2026-11-29. The starting point was toolkit commit [a48948a](https://github.com/mattpainter701/circuit-weaver/tree/a48948a25a73471d82465556178e44bb3a784376). The criteria below describe evidence a user could independently check.
+
+## Why someone would try it
+
+A KiCad user can start from a spec, inspect the generated schematic, resume a checkpointed run, and open real routed boards. The Setpoint example includes both a partial route and the final 438-footprint board. These artifacts give readers something to inspect before installing the package. MCP supplies a standard interface for an agent to discover and call tools. Circuit Weaver supplies the domain operations and retains their results across sessions. [Routing samples](../samples/routing/README.md) · [Workflow contract](project-workflows.md) · [MCP architecture](https://modelcontextprotocol.io/docs/learn/architecture)
+
+KiBot links directly to generated outputs. Atopile puts a runnable example near the top of its README. Circuit Weaver's starting README put the capability registry before the first run, and GitHub's About section lacked a description, website and topics. The new README leads with a sensor schematic and a route a visitor can inspect. The repository now links to the website and carries KiCad and PCB design topics. [KiBot](https://github.com/INTI-CMNB/KiBot) · [atopile](https://github.com/atopile/atopile) · [Circuit Weaver](https://github.com/mattpainter701/circuit-weaver)
+
+## Engineering gaps in priority order
+
+| Priority | Where a user gets stuck | Evidence needed to close the gap |
+| --- | --- | --- |
+| 1. Trust the parts | Users report curated pin maps that disagree with manufacturer data and conflicting facts across data stores. A schematic check can succeed with an incorrect pin map. [#41](https://github.com/mattpainter701/circuit-weaver/issues/41) · [#42](https://github.com/mattpainter701/circuit-weaver/issues/42) · [#44](https://github.com/mattpainter701/circuit-weaver/issues/44) | Trace each affected package and supply pin to a datasheet revision and page. Run regression fixtures through each path that consumes those facts. Show unresolved entries in the output. |
+| 2. Trust validation | Reported false passes include a rail with no source and a linear regulator dissipating about 7 W. Battery voltage range also affects these decisions. [#47](https://github.com/mattpainter701/circuit-weaver/issues/47) · [#48](https://github.com/mattpainter701/circuit-weaver/issues/48) · [#49](https://github.com/mattpainter701/circuit-weaver/issues/49) | Run each reproducer beside a valid control. Show the affected rail, input range, load, finding and missing data. Check that incomplete analysis cannot produce a positive readiness claim. |
+| 3. Trust what visitors download | A report identifies stale sample wiring. Other reports describe overlapping schematic elements and missed readability defects. [#43](https://github.com/mattpainter701/circuit-weaver/issues/43) · [#45](https://github.com/mattpainter701/circuit-weaver/issues/45) · [#46](https://github.com/mattpainter701/circuit-weaver/issues/46) | Regenerate affected examples from pinned inputs. Compare connectivity to the corrected package pinout, inspect the rendered sheets, and make CI detect future drift. |
+| 4. Take a prototype to a product | Today a supported MCU design can emit a pin table and SDK configuration. A team must still connect that contract to its firmware build, host software and physical test results. [Firmware exporter](../src/circuit_weaver/firmware_export.py) · [Lifecycle record](templates/product-lifecycle-record-v1.md) | Publish one reference board revision with fab and assembly files, firmware build and image hash, a host-side functional test, measured first-article results and the disposition of failures. A second user should be able to repeat the build and test from the release record. |
+
+The historical MVP advertised production readiness in minutes. Its entry point now directs readers to revision-specific checks. Other docs and examples still need periodic review against the release actually available to a new user. [Scope tracking](https://github.com/mattpainter701/circuit-weaver/issues/50) · [Current lifecycle](product-lifecycle.md)
+
+## How to tell whether adoption improves
+
+Have a first-time user find the board files, generate the sensor schematic from a fresh environment, locate a failed stage, and prepare a report without sharing a private design. Record the platform, completion, elapsed time and where help was needed. Test the published package separately from a source checkout. Compare comparable release windows for aggregate GitHub referrals, downloads and actionable issue reports where available. Star counts alone cannot explain where users leave. This review includes no observed user-session or conversion data.

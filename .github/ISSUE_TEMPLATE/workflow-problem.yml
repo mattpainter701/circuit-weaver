@@ -1,0 +1,38 @@
+name: Workflow problem
+description: Report a defect or a missing capability that blocked a design.
+body:
+  - type: markdown
+    attributes:
+      value: Search existing issues first. Use public or synthetic inputs. Review all excerpts for private paths, designs, and credentials.
+  - type: input
+    id: environment
+    attributes:
+      label: Version, operating system and interface
+      description: Include the toolkit version or commit and whether you used CLI, Python, MCP, or an agent.
+    validations:
+      required: true
+  - type: input
+    id: stage
+    attributes:
+      label: Which stage or user action is blocked?
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Include the smallest command or interaction and a public fixture if available.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Expected and observed results
+      description: Include the exit code, missing artifact or incorrect finding and its impact.
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Reviewed diagnostics, workaround or retest
+      description: You can use runtime-info --issue-draft on supported versions. Paste only the relevant details.

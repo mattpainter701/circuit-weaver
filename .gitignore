@@ -61,6 +61,7 @@ entities.json
 .kilo/
 .opencode/
 AGENTS.md
+!/AGENTS.md
 opencode.json
 rules/kicad.md
 .mypy_cache/

@@ -2,6 +2,14 @@
 
 This repository is moving toward a part-neutral, vendor-agnostic, data/spec-driven engine. Treat the rules below as architectural constraints, not preferences.
 
+## When a user hits a product problem
+
+1. Record every reproducible defect, false pass, inaccessible interaction, or missing capability that blocks a real project. Capture the stage, exact version, a minimal reproduction, expected and observed results, and the impact. Keep the working record in the user's project or task notes. A workaround still needs a record.
+2. Check [existing issues](https://github.com/mattpainter701/circuit-weaver/issues) for the same symptom and cause. Link the match. For a new problem, prepare the [toolkit issue form](https://github.com/mattpainter701/circuit-weaver/issues/new?template=workflow-problem.yml). Publish or comment when the user authorizes sharing. Offline or private work can use a local draft. Keep credentials, client designs, absolute paths and raw logs out of public reports.
+3. Fix in-scope problems at their source, add a regression check, and repeat the original user action. Record the command and result. For work outside the current task, record a next action, the evidence needed to close it, and the issue URL or local draft location. Treat unresolved electrical or manufacturing blockers as open at handoff.
+
+See [reporting and debugging](docs/reporting-problems.md) for commands and routing.
+
 ## Core principles
 
 - Keep engine behavior part-neutral. Runtime behavior should be driven by topology, normalized pin electrical types, declared interfaces, power domains, optional-pin metadata, and design spec intent, not by exact MPN matches.

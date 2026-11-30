@@ -242,7 +242,13 @@ def start_project(
         with design_file.open("x", encoding="utf-8", newline="") as handle:
             handle.write(dispatcher.spec_to_yaml_text(spec_data))
         state = ProjectState(name=project_name, kind="design", status="new", current_phase="draft")
-        state.sources.append({"path": "design.yaml", "role": "generation_source", "kind": "design_spec"})
+        state.sources.append({
+            "path": "design.yaml",
+            "role": "generation_source",
+            "kind": "design_spec",
+            "size": design_file.stat().st_size,
+            "sha256": file_sha256(design_file),
+        })
         save_project_state(root, state)
         return _result(
             True,

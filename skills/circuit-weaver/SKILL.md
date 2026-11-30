@@ -23,6 +23,10 @@ All platforms follow the same design flow — just different UI for user input.
 
 ## Domain Routing
 
+### Report and remediate workflow failures
+
+Whenever a defect, a false pass, an inaccessible action, or a missing capability blocks the user's work, record the stage, version, minimal reproduction, expected result and actual result locally. Run `runtime-info --issue-draft` if available to get a path-free worksheet. Inspect project status and the relevant logs locally. Search the [toolkit issues](https://github.com/mattpainter701/circuit-weaver/issues) for a match and save its link or prepare a new issue draft. Share externally only with user authorization and review excerpts for private data. Fix in-scope causes and rerun the original action with a regression check. At handoff include the result or the outstanding blocker, next action and local draft or issue URL.
+
 For a Tiny Tapeout SKY 26d digital project's shuttle slot or ETR v3.3 bring-up pins,
 use `circuit-weaver silicon slot-map <tt_um_top> --report bringup.html` or the MCP
 tool `silicon_slot_map`. Supply the project's `info.yaml` for provisional wiring

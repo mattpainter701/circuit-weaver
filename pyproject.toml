@@ -28,6 +28,12 @@ classifiers = [
 ]
 dependencies = ["PyYAML>=6.0,<7"]
 
+[project.urls]
+Homepage = "https://circuit-weaver.com"
+Repository = "https://github.com/mattpainter701/circuit-weaver"
+Documentation = "https://github.com/mattpainter701/circuit-weaver/blob/main/docs/product-lifecycle.md"
+Issues = "https://github.com/mattpainter701/circuit-weaver/issues"
+
 [project.optional-dependencies]
 api = ["fastapi>=0.111,<1", "uvicorn>=0.29,<1", "python-multipart>=0.0.7,<1"]
 mcp = ["mcp>=1.26,<2"]

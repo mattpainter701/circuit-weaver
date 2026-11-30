@@ -57,7 +57,10 @@ def add_parsers(subparsers) -> None:
     adopt.add_argument("--json", dest="json_output", action="store_true")
     runtime = subparsers.add_parser("runtime-info", help="Identify the exact CLI, skill and MCP runtime")
     runtime.add_argument("--json", dest="json_output", action="store_true")
-    runtime.add_argument("--audit-external", action="store_true")
+    detail = runtime.add_mutually_exclusive_group()
+    detail.add_argument("--audit-external", action="store_true")
+    detail.add_argument("--issue-draft", action="store_true",
+                        help="Print a local bug-report worksheet with path-free runtime diagnostics")
     libraries = subparsers.add_parser("library-access", help="Audit accessible CAD assets and functional support")
     libraries.add_argument("query", nargs="?", default="")
     libraries.add_argument("--project-root", default=".")
@@ -126,8 +129,10 @@ def dispatch(args) -> dict[str, Any] | None:
 
         return audit_library_access(args.query or None, project_root=Path(args.project_root).resolve())
     if args.command == "runtime-info":
-        from .runtime_info import runtime_info
+        from .runtime_info import issue_draft, runtime_info
 
+        if args.issue_draft:
+            return issue_draft()
         return runtime_info(audit_external=args.audit_external)
     if args.command == "start":
         spec = None

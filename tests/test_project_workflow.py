@@ -46,6 +46,18 @@ def test_start_project_refuses_existing_files_and_keeps_cwd_paths_portable(tmp_p
     )
 
 
+def test_new_project_records_source_baseline_before_first_run(tmp_path: Path):
+    root = _project(tmp_path)
+    spec = root / "design.yaml"
+    source = workflow.open_project(root)["summary"]["reconciliation"]["sources"][0]
+    assert source["status"] == "clean"
+    assert source["expected_sha256"] == file_sha256(spec)
+    spec.write_text("project: Edited\n", encoding="utf-8")
+    changed = workflow.open_project(root)["summary"]["reconciliation"]
+    assert changed["dirty"]
+    assert changed["sources"][0]["status"] == "modified"
+
+
 def test_open_native_project_advertises_read_only_adoption(tmp_path: Path):
     root = tmp_path / "native"
     root.mkdir()
