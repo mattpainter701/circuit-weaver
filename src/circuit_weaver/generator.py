@@ -2203,6 +2203,90 @@ def _annotate_power_symbols(paths: Iterable[str | Path]) -> None:
         path.write_text(text, encoding="utf-8", newline="")
 
 
+def _vendor_design_footprint_libraries(compiled_ir, output_path: Path) -> list[Path]:
+    """Copy the design's project footprint libraries into the generated project.
+
+    A design may own footprint libraries through an fp-lib-table beside its
+    spec. The generated KiCad project must carry them, or KiCad ERC reports
+    the library as unconfigured and build-pcb cannot resolve footprints the
+    design validated against. Libraries are vendored as
+    ``<output>/<nickname>.pretty`` (only ``*.kicad_mod`` files) and listed in
+    an output fp-lib-table under ``${KIPRJMOD}``, keeping the generated
+    project self-contained (build-pcb only trusts libraries inside the
+    project). Returns the files written; empty when the design has none.
+    """
+    source_path = str(getattr(compiled_ir, "source_path", "") or "")
+    if not source_path:
+        return []
+    spec_dir = Path(source_path).resolve().parent
+    table = spec_dir / "fp-lib-table"
+    if not table.is_file():
+        return []
+    from .footprint_lib import _direct_string, _parse_kicad_sexp, _project_library_uri
+
+    tree = _parse_kicad_sexp(table.read_text(encoding="utf-8"))
+    if not tree or tree[0] != "fp_lib_table":
+        raise ValueError(f"invalid KiCad footprint library table: {table}")
+    written: list[Path] = []
+    entries: list[str] = []
+    for item in tree[1:]:
+        if not isinstance(item, list) or not item or item[0] != "lib":
+            continue
+        nickname = _direct_string(item, "name") or ""
+        if not re.fullmatch(r"[A-Za-z0-9_.+-]+", nickname):
+            raise ValueError(f"unsupported footprint library nickname for a generated project: {nickname!r}")
+        library = _project_library_uri(spec_dir, nickname)
+        if library is None or not library.is_dir():
+            raise FileNotFoundError(f"footprint library {nickname!r} in {table} does not exist")
+        dest_dir = _contained_output_path(output_path, f"{nickname}.pretty")
+        dest_dir.mkdir(exist_ok=True)
+        for footprint in sorted(library.glob("*.kicad_mod")):
+            dest = _contained_output_path(dest_dir, footprint.name)
+            dest.write_bytes(footprint.read_bytes())
+            written.append(dest)
+        descr = (_direct_string(item, "descr") or "").replace('"', "'")
+        entries.append(
+            f'  (lib (name "{nickname}") (type "KiCad") (uri "${{KIPRJMOD}}/{nickname}.pretty") (options "") '
+            f'(descr "{descr}"))'
+        )
+    if not entries:
+        return written
+    content = "(fp_lib_table\n  (version 7)\n" + "\n".join(entries) + "\n)\n"
+    table_path = _contained_output_path(output_path, "fp-lib-table")
+    if not _validate_sexpr_balance(content, table_path.name):
+        raise ValueError(f"Refusing to write structurally invalid footprint table: {table_path.name}")
+    table_path.write_text(content, encoding="utf-8", newline="")
+    written.append(table_path)
+    return written
+
+
+def _vendor_design_rules(compiled_ir, output_path: Path, project_name: str) -> Path | None:
+    """Copy the design's KiCad custom rules (one ``*.kicad_dru`` beside the spec).
+
+    KiCad reads custom DRC rules from ``<project>.kicad_dru``; written under the
+    generated project's name, they reach every board built from it (e.g. a
+    card-edge rule that lets gold fingers sit closer to the contact edge than
+    the board-wide copper-to-edge clearance). More than one candidate is
+    ambiguous and fails closed.
+    """
+    source_path = str(getattr(compiled_ir, "source_path", "") or "")
+    if not source_path:
+        return None
+    spec_dir = Path(source_path).resolve().parent
+    candidates = sorted(spec_dir.glob("*.kicad_dru"))
+    if not candidates:
+        return None
+    if len(candidates) > 1:
+        names = ", ".join(path.name for path in candidates)
+        raise ValueError(f"Ambiguous design rules beside the spec ({names}); keep exactly one .kicad_dru")
+    content = candidates[0].read_text(encoding="utf-8")
+    if not content.lstrip().startswith("(version") or not _validate_sexpr_balance(content, candidates[0].name):
+        raise ValueError(f"{candidates[0].name} is not a KiCad custom rules file")
+    destination = _contained_output_path(output_path, f"{project_name}.kicad_dru")
+    destination.write_text(content, encoding="utf-8", newline="")
+    return destination
+
+
 def generate_from_components(
     components: list[ComponentDef],
     output_dir: str = ".",
@@ -2597,6 +2681,14 @@ def generate_from_components(
             generated_files.extend(
                 (str(symbol_library_path), str(sym_lib_table_path), str(project_path))
             )
+
+        # Footprint libraries the design owns travel with the generated project.
+        generated_files.extend(str(path) for path in _vendor_design_footprint_libraries(compiled_ir, output_path))
+        # Board design rules the design owns travel with it too, so build-pcb
+        # (which copies the schematic project's .kicad_dru) applies them.
+        design_rules = _vendor_design_rules(compiled_ir, output_path, project_name)
+        if design_rules is not None:
+            generated_files.append(str(design_rules))
 
         # 2b. Layout-quality gate (T239): analyze what was actually emitted
         # and surface overlaps / wire-body crossings as warnings so real

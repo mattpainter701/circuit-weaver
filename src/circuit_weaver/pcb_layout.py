@@ -96,6 +96,41 @@ def _validate_design_outline_constraints(constraints: list[dict], bounds: dict) 
                 raise ValueError("Design board dimensions do not match the native Edge.Cuts outline")
 
 
+def _generated_assembly_manifest(spec: dict[str, Any], components: list[ComponentDef]):
+    """Rebuild the assembly manifest exactly as the design's last generation did.
+
+    Generation keeps designators stable by seeding allocation with the
+    previous assembly_manifest.json, so a fresh allocation here can name the
+    same auto-bypass or strap part differently (C100 vs C104) and the board,
+    which was annotated from the generated schematic, no longer matches. Use
+    the generated manifest recorded in project state (hash-checked) as the
+    previous manifest; return None when there is none, keeping the old
+    behaviour and the strict reference check below.
+    """
+    source = str(spec.get("_source_path") or "")
+    if not source:
+        return None
+    from .assembly_manifest import build_assembly_manifest
+    from .project_state import load_project_state, resolve_project_state_root
+
+    spec_dir = Path(source).resolve().parent
+    state = load_project_state(spec_dir)
+    if state is None:
+        return None
+    root = resolve_project_state_root(spec_dir).resolve()
+    for artifact in state.artifacts:
+        relative = str(artifact.get("path") or "")
+        if artifact.get("kind") != "generated_artifact" or Path(relative).name != "assembly_manifest.json":
+            continue
+        path = (root / relative).resolve()
+        if not path.is_file() or not path.is_relative_to(root):
+            continue
+        if artifact.get("sha256") and _hash(path) != artifact["sha256"]:
+            continue
+        return build_assembly_manifest(components, previous_manifest=path)
+    return None
+
+
 def _design_intent(spec: dict[str, Any] | None, footprints: list[dict], bounds: dict) -> tuple[dict, list[dict]]:
     """Bind optional design intent to real board references, footprints and nets.
 
@@ -108,7 +143,10 @@ def _design_intent(spec: dict[str, Any] | None, footprints: list[dict], bounds: 
     from .placement_pipeline import build_placement_inventory
 
     compiled = compile_design_ir(spec, enrich_parts=False)
-    inventory = build_placement_inventory(compiled.components)
+    inventory = build_placement_inventory(
+        compiled.components,
+        assembly_manifest=_generated_assembly_manifest(spec, compiled.components),
+    )
     by_ref = {component.source_ref: component for component in inventory.components}
     if set(by_ref) != {item["ref"] for item in footprints}:
         raise ValueError("Design intent references do not exactly match the native board inventory")

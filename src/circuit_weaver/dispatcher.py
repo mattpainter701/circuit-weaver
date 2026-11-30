@@ -670,6 +670,20 @@ def _validate_block_definitions(ir: DesignIR) -> tuple[list[ValidationMessage], 
     return structural, electrical
 
 
+def _footprint_library_is_searchable(fp_lib, footprint: str) -> bool:
+    """Whether a missing ``Lib:Name`` footprint can be judged missing on this machine.
+
+    System KiCad libraries make every nickname judgeable. Without them (a CI
+    runner, a machine with only project libraries) a nickname the project's own
+    fp-lib-table names is still authoritative: a footprint missing from it is
+    missing, not unknown.
+    """
+    if fp_lib.roots:
+        return True
+    nickname = footprint.split(":", 1)[0] if ":" in footprint else ""
+    return bool(nickname) and nickname in fp_lib.project_libraries
+
+
 def _validate_component_resolution(
     compiled: CompiledDesign,
 ) -> tuple[list[ValidationMessage], list[ValidationMessage]]:
@@ -679,7 +693,11 @@ def _validate_component_resolution(
     try:
         from .footprint_lib import KiCadFootprintLibrary
 
-        fp_lib = KiCadFootprintLibrary()
+        # A spec loaded from disk may own footprint libraries through an
+        # fp-lib-table beside it (KiCad's project table); search those too.
+        source_path = getattr(compiled.ir, "source_path", "") or ""
+        project_root = Path(source_path).resolve().parent if source_path else None
+        fp_lib = KiCadFootprintLibrary(project_root=project_root)
     except Exception:
         fp_lib = None
 
@@ -736,13 +754,17 @@ def _validate_component_resolution(
         elif (
             primary.footprint
             and fp_lib
-            and fp_lib.roots
+            and _footprint_library_is_searchable(fp_lib, qualify_footprint(primary.footprint))
             and not fp_lib.footprint_exists(qualify_footprint(primary.footprint))
         ):
             from .footprint_lib import custom_footprint_suggestion, official_kicad_footprint_url
 
-            roots = ", ".join(str(root) for root in fp_lib.roots[:2])
-            if len(fp_lib.roots) > 2:
+            searched = [str(root) for root in fp_lib.roots]
+            project_library = fp_lib.project_libraries.get(qualify_footprint(primary.footprint).split(":", 1)[0])
+            if project_library is not None:
+                searched.insert(0, str(project_library))
+            roots = ", ".join(searched[:2])
+            if len(searched) > 2:
                 roots += ", ..."
             url = official_kicad_footprint_url(primary.footprint)
             implementation.append(
@@ -4324,6 +4346,11 @@ def main() -> None:
     build_p.add_argument("--height", type=float, default=60.0, help="Rectangular board height in mm")
     build_p.add_argument("--copper-layers", type=int, choices=[2, 4], default=2,
                          help="Number of copper layers (2 or 4; default: 2)")
+    build_p.add_argument(
+        "--edge-margin", type=float, default=5.0,
+        help="Border kept free when seeding footprint positions (default 5 mm). Lower it for boards whose parts "
+             "must reach the edge, e.g. card-edge fingers; place-pcb and DRC still govern final clearance",
+    )
     build_p.add_argument("--clearance", type=float, help="Explicit default clearance in mm for a new prototype project")
     build_p.add_argument("--minimum-drill", type=float, help="Explicit minimum drill in mm for a new prototype project")
     build_p.add_argument("--overwrite", action="store_true")
@@ -5729,7 +5756,7 @@ def _main_dispatch(args, log_workflow_step):  # noqa: C901  # large CLI dispatch
             copper_layers=args.copper_layers,
             clearance_mm=args.clearance, minimum_drill_mm=args.minimum_drill,
             overwrite=args.overwrite, kicad_python_path=args.kicad_python_path,
-            project_root=args.project_root,
+            project_root=args.project_root, edge_margin_mm=args.edge_margin,
         )))
         _print_json(result)
         raise SystemExit(0 if result["status"] == "ok" else 1)
