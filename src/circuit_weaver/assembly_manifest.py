@@ -299,6 +299,22 @@ def build_assembly_manifest(
     for reference in [*previous_by_key.values(), *sorted(retired_references)]:
         allocator.reserve(reference)
 
+    # References already owned by a part in *this* run. Explicit (authored)
+    # references are claimed first, so a generated part's reference from the
+    # previous manifest is reused only while nothing else holds it. Otherwise
+    # an explicit part added between runs (e.g. a new C60) collided with the
+    # generated cap that used to be C60, and generation failed closed.
+    claimed: set[str] = set(seen_explicit)
+
+    def _stable_reference(prior_ref: str, prefix: str) -> str:
+        if prior_ref and prior_ref.upper().startswith(prefix.upper()) and prior_ref not in claimed:
+            reference = prior_ref
+        else:
+            reference = allocator.allocate(prefix)
+        allocator.reserve(reference)
+        claimed.add(reference)
+        return reference
+
     primary_refs: list[str] = []
     for comp, semantic_key, is_virtual in zip(prepared, primary_semantics, virtual_components):
         if is_virtual:
@@ -306,16 +322,15 @@ def build_assembly_manifest(
             # primary. Keep it as the support parts' logical owner.
             reference = comp.source_ref or allocator.allocate(comp.ref_prefix)
             allocator.reserve(reference)
+            claimed.add(reference)
             primary_refs.append(reference)
             continue
         prior_ref = previous_by_key.get(semantic_key, "")
         if comp.source_ref:
             reference = comp.source_ref
-        elif prior_ref and prior_ref.upper().startswith(comp.ref_prefix.upper()):
-            reference = prior_ref
+            allocator.reserve(reference)
         else:
-            reference = allocator.allocate(comp.ref_prefix)
-        allocator.reserve(reference)
+            reference = _stable_reference(prior_ref, comp.ref_prefix)
         primary_refs.append(reference)
 
     items: list[AssemblyItem] = []
@@ -350,8 +365,7 @@ def build_assembly_manifest(
             support_index += 1
             prefix = _bypass_prefix(bypass.value, bypass.footprint, bypass.role)
             prior_ref = previous_by_key.get(semantic_key, "")
-            support_ref = prior_ref if prior_ref.upper().startswith(prefix.upper()) else allocator.allocate(prefix)
-            allocator.reserve(support_ref)
+            support_ref = _stable_reference(prior_ref, prefix)
             setattr(bypass, "source_ref", support_ref)
             items.append(
                 AssemblyItem(
@@ -375,8 +389,7 @@ def build_assembly_manifest(
             semantic_key = support_semantics[comp_index][support_index]
             support_index += 1
             prior_ref = previous_by_key.get(semantic_key, "")
-            support_ref = prior_ref if prior_ref.upper().startswith("R") else allocator.allocate("R")
-            allocator.reserve(support_ref)
+            support_ref = _stable_reference(prior_ref, "R")
             setattr(strap, "source_ref", support_ref)
             items.append(
                 AssemblyItem(
