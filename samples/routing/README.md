@@ -54,8 +54,15 @@ placement. It closed 107 of 108 opens. The independent clean route in the
 gallery shows one way the full-board router connected that net.
 [Compare the two SPI_MOSI routes at the same scale](setpoint/spi-mosi.svg)
 
-From the repository root, replay stock repair with the remaining time budget.
-The command writes fresh DRC and recovery evidence into a new directory.
+From the repository root, try the same open with Circuit Weaver's standalone
+router. Keep the sample board beside its matching project file.
+
+```sh
+circuit-weaver repair-route samples/routing/setpoint/last-open.kicad_pcb --output setpoint-repair/recovered.kicad_pcb --timeout 104.4
+```
+
+For the benchmark timings and pair probes, use the replay script. It writes
+fresh DRC and recovery evidence into a new directory.
 
 ```sh
 python benchmarks/general_scale/replay_routing_repair.py samples/routing/setpoint/last-open.kicad_pcb --output setpoint-replay --recovery-seconds 104.4 --pair-limit 0

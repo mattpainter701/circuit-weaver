@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Run Circuit Weaver's own routing search on a partial KiCad board with `repair-route` and publish a separate board after clean native DRC.
 - Analyze imported KiCad 10 boards with named nets and read Altium manufacturing sets with inner planes and split drill files. Circuit Weaver reports unavailable profile dimensions explicitly and omits KiCad history snapshots from import.
 - Run native ERC, DRC, and schematic parity on a KiCad import and export routing-only PNGs for review. [Imported board verification](docs/imported-board-verification.md)
 
