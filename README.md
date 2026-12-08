@@ -15,9 +15,11 @@
 </p>
 
 <p align="center">
-  <strong>Programmatic KiCad schematic generation, strict validation, and manufacturing export<br>
-  designed for AI-assisted hardware workflows — Claude Code, Codex, and offline CLI.</strong>
+  <strong>Open-source KiCad automation for schematic generation, PCB placement, routing<br>
+  and design-rule verification.</strong>
 </p>
+
+[Try the interactive PCB routing demos](https://circuit-weaver.com/routing-demos/) · [Download the KiCad boards](samples/routing/README.md) · [Star Circuit Weaver](https://github.com/mattpainter701/circuit-weaver)
 
 ---
 
@@ -35,6 +37,8 @@ python -m circuit_weaver workflow status ./sensor-trial
 ```
 
 Inspect the generated schematic under `sensor-trial/output/` and the stage results in the status output. To see what the native tools can do next, open the **438-footprint Setpoint** board in KiCad. The sample includes the fixed placement, a partial route with one open connection, and the final copper that passed KiCad 10.0.4 DRC. [Download the boards and replay a route](samples/routing/README.md)
+
+From a source checkout, try Circuit Weaver's own routing search on an existing PCB with open connections using [`repair-route`](docs/cli-reference.md#repair-route). It uses KiCad to read the board and verify the result. The routing search runs inside Circuit Weaver.
 
 Follow the [idea-to-production guide](docs/product-lifecycle.md) for fabrication files, MCU pin assignments, firmware and host-software bring-up, and the evidence needed for production release. When a step fails, [capture a reproducible report](docs/reporting-problems.md). The [product gap review](docs/product-gaps.md) tracks what still gets in the way.
 
@@ -114,6 +118,7 @@ Verification is conservative: a capability only claims the evidence level its pu
 | `preview-pcb` | review_only | CLI: `preview-pcb`; Python: `circuit_weaver.pcb_preview:render_board_preview`; Skill: `circuit-weaver` | `static-parse` → `kicad-load` | `command-contract`, `static-parse`, `kicad-load`, `external-tool` | 0.35.0 |
 | `log-status` | beta | CLI: `log-status` | not applicable (operational) | `command-contract` | 0.32.1 |
 | `log-view` | beta | CLI: `log-view` | not applicable (operational) | `command-contract` | 0.32.1 |
+| `repair-route` | experimental | CLI: `repair-route`; Python: `circuit_weaver.routing_recovery:recover_routing` | `kicad-load` → `drc` | `command-contract`, `kicad-load`, `drc`, `external-tool`, `user-supplied` | unreleased |
 | `autoroute` | review_only | CLI: `autoroute`; Skill: `circuit-weaver` | `static-parse` → `static-parse` | `command-contract`, `external-tool`, `user-supplied` | 0.32.1 |
 | `install-skills` | experimental | CLI: `install-skills` | not applicable (operational) | `command-contract` | 0.32.1 |
 | `schema` | beta | CLI: `schema` | not applicable (operational) | `command-contract` | 0.32.1 |

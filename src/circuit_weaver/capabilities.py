@@ -296,6 +296,16 @@ CAPABILITIES: Final[tuple[CapabilityRecord, ...]] = (
     _record("log-status", "log-status", **_NON_DESIGN),
     _record("log-view", "log-view", **_NON_DESIGN),
     _record(
+        "repair-route",
+        "repair-route",
+        maturity="experimental",
+        python="circuit_weaver.routing_recovery:recover_routing",
+        evidence_kinds=("command-contract", "kicad-load", "drc", "external-tool", "user-supplied"),
+        verification_prereq="kicad-load",
+        output_guarantee="drc",
+        since_version="unreleased",
+    ),
+    _record(
         "autoroute",
         "autoroute",
         maturity="review_only",

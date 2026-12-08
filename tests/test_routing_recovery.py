@@ -1,6 +1,7 @@
 import hashlib
 import json
 import math
+import sys
 from pathlib import Path
 
 import pytest
@@ -804,3 +805,29 @@ def test_fallback_shares_attempt_cap_and_does_not_reset_deadline(tmp_path, monke
     assert timed["attempts"] == 1
     assert timed["search_modes_tried"] == ["standard"]
     assert calls[-1] == "standard"
+
+@pytest.mark.parametrize(("status", "exit_code"), [("ok", 0), ("partial", 2), ("error", 1)])
+def test_repair_route_cli_calls_native_recovery(monkeypatch, capsys, status, exit_code):
+    from circuit_weaver import dispatcher, routing_recovery
+
+    def recover(board, output, **options):
+        assert (board, output) == ("partial.kicad_pcb", "recovered.kicad_pcb")
+        assert options == {
+            "timeout_seconds": 42,
+            "max_links": 3,
+            "evidence_dir": "evidence",
+            "kicad_python_path": "kicad-python",
+            "overwrite": True,
+        }
+        return {"status": status, "evidence_dir": "evidence"}
+
+    monkeypatch.setattr(routing_recovery, "recover_routing", recover)
+    monkeypatch.setattr(sys, "argv", [
+        "circuit-weaver", "repair-route", "partial.kicad_pcb", "-o", "recovered.kicad_pcb",
+        "--timeout", "42", "--max-links", "3", "--evidence-dir", "evidence",
+        "--kicad-python-path", "kicad-python", "--overwrite",
+    ])
+    with pytest.raises(SystemExit) as exc:
+        dispatcher.main()
+    assert exc.value.code == exit_code
+    assert json.loads(capsys.readouterr().out) == {"status": status, "evidence_dir": "evidence"}

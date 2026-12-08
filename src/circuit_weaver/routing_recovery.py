@@ -736,6 +736,8 @@ def recover_routing(
                         "global_budget_at_launch_seconds": launch_global_remaining,
                         "worker_timeout_seconds": launch_timeout,
                     }
+                    if isinstance(response, dict) and isinstance(response.get("message"), str):
+                        entry["worker_message"] = response["message"]
                     entry_global_remaining, entry_family_remaining = profile_budget.remaining(time.monotonic())
                     entry["family_budget_remaining_seconds"] = entry_family_remaining
                     entry["global_budget_remaining_seconds"] = entry_global_remaining
@@ -959,6 +961,7 @@ def recover_routing(
                     "profile_budget_events": list(profile_budget_events),
                     "source_sha256": original_hash,
                     "remaining_open_count": _open_count(before),
+                    "remaining_open_items": before.raw_report["unconnected_items"],
                 },
             )
             if before.blocker_count != 0 or before.status != "ok" or not _valid_report(before):
@@ -968,6 +971,7 @@ def recover_routing(
                     "source_sha256": original_hash,
                     "initial_open_count": initial_open,
                     "remaining_open_count": _open_count(before),
+                    "remaining_open_items": before.raw_report["unconnected_items"],
                     "links_repaired": links,
                     "attempts": attempts,
                     "history": history,

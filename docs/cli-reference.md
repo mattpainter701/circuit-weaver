@@ -681,6 +681,37 @@ is always required. `--kicad-python-path` overrides interpreter discovery.
 This command adds copper links; it does not claim electromagnetic simulation,
 loop inductance or manufacturing readiness.
 
+## repair-route
+
+Run Circuit Weaver's own routing search on an existing KiCad board with open
+connections. Use a separate output path and keep the board beside its project
+and custom rules files. KiCad CLI and its Python interpreter with `pcbnew` are
+required.
+
+```sh
+circuit-weaver repair-route partial.kicad_pcb -o recovered.kicad_pcb
+```
+
+The command prints JSON with the initial and remaining open counts, accepted
+repairs, and the evidence directory. Exit 0 means a separate board passed fresh
+KiCad DRC and was published. Exit 2 lists the remaining KiCad DRC endpoints in
+`remaining_open_items` and retains the latest partial progress in the evidence
+directory. When the routing worker gives a reason for an unsuccessful attempt,
+the run history includes its message. Exit 1 reports an error. The search is
+bounded and preserves existing copper and footprint positions.
+
+| Flag | Description |
+| --- | --- |
+| `-o`, `--output` | Required destination `.kicad_pcb` |
+| `--timeout` | Search and verification budget in seconds, default 600 |
+| `--max-links` | Maximum candidate links accepted, default 256 |
+| `--evidence-dir` | Parent directory for routing reports and partial progress |
+| `--kicad-python-path` | Override KiCad Python discovery |
+| `--overwrite` | Replace an existing destination after the final DRC passes |
+
+See the [Setpoint replay](../samples/routing/README.md#inspect-the-last-setpoint-open)
+for a board with a known open and a separate, verified full-board route.
+
 ## autoroute
 
 Route a real KiCad PCB or user-exported Specctra DSN using Freerouting.

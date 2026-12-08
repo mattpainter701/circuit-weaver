@@ -4403,6 +4403,17 @@ def main() -> None:
     plane_cleanup_p.add_argument("--overwrite", action="store_true")
     plane_cleanup_p.add_argument("--kicad-python-path", help="Python interpreter with KiCad pcbnew installed")
 
+    repair_route_p = subparsers.add_parser(
+        "repair-route", help="Repair open connections on a KiCad PCB with Circuit Weaver's router"
+    )
+    repair_route_p.add_argument("kicad_pcb", help="Existing KiCad board with unrouted connections")
+    repair_route_p.add_argument("-o", "--output", required=True, help="Separate output .kicad_pcb")
+    repair_route_p.add_argument("--timeout", type=float, default=600, help="Search and verification budget in seconds")
+    repair_route_p.add_argument("--max-links", type=int, default=256, help="Maximum links to repair")
+    repair_route_p.add_argument("--evidence-dir", help="Parent directory for routing reports and partial progress")
+    repair_route_p.add_argument("--kicad-python-path", help="Python interpreter with KiCad pcbnew installed")
+    repair_route_p.add_argument("--overwrite", action="store_true", help="Replace an existing output after clean DRC")
+
     autoroute_p = subparsers.add_parser(
         "autoroute", help="Route PCB using Freerouting (optional; requires Freerouting JAR)"
     )
@@ -5872,6 +5883,21 @@ def _main_dispatch(args, log_workflow_step):  # noqa: C901  # large CLI dispatch
             result = {"status": "error", "message": str(exc)}
         _print_json(result)
         raise SystemExit(0 if result["status"] == "ok" else 1)
+
+    if args.command == "repair-route":
+        from .routing_recovery import recover_routing
+
+        result = _run_with_stderr_capture(lambda: recover_routing(
+            args.kicad_pcb,
+            args.output,
+            timeout_seconds=args.timeout,
+            max_links=args.max_links,
+            evidence_dir=args.evidence_dir,
+            kicad_python_path=args.kicad_python_path,
+            overwrite=args.overwrite,
+        ))
+        _print_json(result)
+        raise SystemExit({"ok": 0, "partial": 2}.get(result["status"], 1))
 
     if args.command == "autoroute":
         from .autoroute import autoroute_pcb
