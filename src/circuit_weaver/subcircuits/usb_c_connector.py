@@ -162,6 +162,9 @@ class USBCConnectorTemplate(SubcircuitTemplate):
             power_pins[pin_num] = vbus_net
         for pin_num in ic_db["pin_gnd"]:
             power_pins[pin_num] = "GND"
+        # The shell pads, when the part data names them, are bonded to ground.
+        if ic_db.get("pin_shield"):
+            power_pins[ic_db["pin_shield"]] = "GND"
 
         # Signal pins
         pin_nets: dict[str, str] = {

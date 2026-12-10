@@ -91,6 +91,27 @@ IC application data is stored in JSON files, grouped by function:
 - `topology` — which builder function handles this IC (e.g., `"buck"`, `"ldo"`, `"opamp"`)
 - `pins` — array of pin definitions with number, name, electrical type, and symbol side
 - `pin_*` or `pin_roles` — maps functional roles to pin numbers
+- `footprint` — a KiCad footprint as `Library:Name`, for example
+  `Package_SON:VSON-8-1EP_3x3mm_P0.65mm_EP1.65x2.4mm`
+
+### Footprint and pin numbers
+
+The board `build` stage loads the named footprint from the KiCad libraries and
+requires the entry's pin numbers to equal the footprint's pad numbers. Read the
+pad numbers from the `.kicad_mod` file and give every numbered pad a pin:
+
+- An exposed pad is a pin of its own, usually the next number after the leads.
+  Name it with `pin_epad` where the topology connects it (`power_mux`,
+  `motor_driver`, `ethernet_phy`).
+- Connector pads keep the footprint's names (`A1`, `B12`, `SH`). `pin_shield`
+  names the shell pads of a `usb_c_connector` part; the template bonds them to
+  ground.
+
+A bare package name such as `SOT-23-6`, as in the example above, has no
+library. Validation reports it as `footprint-library-missing` and the board
+build stops at that part. Some shipped entries still carry one;
+`tests/test_catalog_footprints.py` lists them and fails when a new entry is
+added without a `Library:Name` footprint.
 
 ### Topology-Specific Fields
 
@@ -122,7 +143,7 @@ bucks = get_all_ics("buck")  # {"AP62300": {...}, "TPS62088": {...}}
 register_ic("MY_NEW_LDO", {
     "topology": "ldo",
     "description": "Custom 3.3V LDO",
-    "footprint": "SOT-23-5",
+    "footprint": "Package_TO_SOT_SMD:SOT-23-5",
     "vout_fixed": 3.3,
     "vdropout": 0.2,
     "iout_max": 0.5,

@@ -743,14 +743,15 @@ def test_usb_c_source_generates():
 
 
 def test_usb_c_simple_connector_generates():
-    """USB-C simple 6-pin connector should work and mark SBU as NC."""
+    """USB 2.0 receptacle: SBU pads unused, shell grounded, CC pull-downs present."""
     from circuit_weaver.subcircuits.usb_c_connector import USBCConnectorTemplate
 
     template = USBCConnectorTemplate()
     result = template.generate({"ic": "USB_C_SIMPLE", "role": "device"})
     comp = result.components[0]
     assert comp.mpn == "USB_C_SIMPLE"
-    # Simple connector has no SBU pins, so no explicit NCs for SBU
+    assert comp.explicit_no_connects == {"A8", "B8"}
+    assert comp.power_pins["SH"] == "GND"
     assert len(comp.straps) == 2  # CC pull-downs still present
 
 
