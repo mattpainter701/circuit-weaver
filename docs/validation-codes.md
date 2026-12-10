@@ -85,6 +85,8 @@ The category also carries one **warning**, which never blocks generation or plac
 
 **Switching automatic decoupling off.** `decoupling: false` on a block, or at the top level of the design, stops the automatic capacitors for that part (see [design IR schema](design-ir-schema.md#switching-it-off-decoupling-false)). The check still runs for such a part, and more strictly: a supply pin is covered only by the part's own catalog or template capacitor, or by a design capacitor matched to that part under the one-to-one rule above. A capacitor shared with other parts on the rail does not pass all of them, and a part that is switched off is matched before the others. `decoupling-option` (error) reports a block whose `decoupling` value is not `true` or `false`.
 
+**Package.** Automatic capacitors are 0402 (decoupling) and 0805 (bulk) unless the design names other packages under `decoupling.footprint` and `decoupling.bulk_footprint` (see [design IR schema](design-ir-schema.md#package-of-automatic-capacitors)).
+
 ---
 
 ### ground-domains

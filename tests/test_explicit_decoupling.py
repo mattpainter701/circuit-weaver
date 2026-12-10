@@ -581,3 +581,125 @@ def test_a_spec_resolved_without_the_canonical_step_honours_design_decoupling():
 
     assert components[0].decoupling_policy == OFF
     assert auto_generate_bypass_caps(components) == 0
+
+# --------------------------------------------------------------------------
+# The package of automatic capacitors is design data
+# --------------------------------------------------------------------------
+
+FP_0603 = "Capacitor_SMD:C_0603_1608Metric"
+FP_0805 = "Capacitor_SMD:C_0805_2012Metric"
+FP_1206 = "Capacitor_SMD:C_1206_3216Metric"
+THREE_RAILS = ("VDD_3P3", "VDD_1P8", "VDD_1P2")
+
+
+def _packages(component: ComponentDef) -> dict[str, set[str]]:
+    auto_generate_bypass_caps([component])
+    packages: dict[str, set[str]] = {}
+    for cap in component.bypass_caps:
+        packages.setdefault(cap.value, set()).add(cap.footprint)
+    return packages
+
+
+def test_without_a_declaration_the_packages_are_0402_and_0805():
+    assert _packages(_ic("U1", rails=THREE_RAILS)) == {"100nF": {FP_0402}, "10uF": {FP_0805}}
+
+
+def test_the_design_names_the_packages_of_automatic_capacitors():
+    policy = DecouplingPolicy(footprint=FP_0603, bulk_footprint=FP_1206)
+
+    assert _packages(_ic("U1", rails=THREE_RAILS, decoupling_policy=policy)) == {
+        "100nF": {FP_0603},
+        "10uF": {FP_1206},
+    }
+
+
+def test_each_package_is_declared_on_its_own():
+    only_decoupling = DecouplingPolicy(footprint=FP_0603)
+    only_bulk = DecouplingPolicy(bulk_footprint=FP_1206)
+
+    assert _packages(_ic("U1", rails=THREE_RAILS, decoupling_policy=only_decoupling)) == {
+        "100nF": {FP_0603},
+        "10uF": {FP_0805},
+    }
+    assert _packages(_ic("U1", rails=THREE_RAILS, decoupling_policy=only_bulk)) == {
+        "100nF": {FP_0402},
+        "10uF": {FP_1206},
+    }
+
+
+def test_a_package_named_by_the_part_data_wins_over_the_design_default():
+    part_package = "Capacitor_SMD:C_0201_0603Metric"
+    recommended = _recommendation("datasheet", 100e-9, footprint=part_package)
+    component = _ic("U1", passive_recommendations=[recommended], decoupling_policy=DecouplingPolicy(footprint=FP_0603))
+
+    assert _packages(component) == {"100nF": {part_package}}
+
+
+def test_a_recommended_value_without_a_package_takes_the_design_package_for_its_size():
+    policy = DecouplingPolicy(footprint=FP_0603, bulk_footprint=FP_1206)
+    small = _ic("U1", passive_recommendations=[_recommendation("datasheet", 220e-9)], decoupling_policy=policy)
+    large = _ic("U2", passive_recommendations=[_recommendation("datasheet", 2.2e-6)], decoupling_policy=policy)
+
+    assert _packages(small) == {"220nF": {FP_0603}}
+    assert _packages(large) == {"2.2uF": {FP_1206}}
+
+
+def test_design_decoupling_packages_reach_every_part_and_the_manifest(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    spec = _design([], decoupling={"footprint": FP_0603, "bulk_footprint": FP_1206})
+    loaded = _load(tmp_path, spec)
+
+    compiled = compile_design_ir(copy.deepcopy(loaded), use_kicad=False)
+    report = _validate(loaded)
+
+    automatic = [("VDD_3P3", "100nF", FP_0603)]
+    assert _own_caps(compiled) == {"U1": automatic, "U2": automatic}
+    assert report["valid"] and not _messages(report, "decoupling")
+    manifest = build_assembly_manifest(compiled.components)
+    assert {item.footprint for item in manifest.items if item.reference.startswith("C")} == {FP_0603}
+
+
+def test_design_packages_combine_with_a_part_switched_off_and_leave_design_capacitors_alone(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    spec = _design(
+        [_spec_cap("C1", footprint=FP_0805)],
+        decoupling={"footprint": FP_0603},
+        digital=[_logic("U1", "OUT_1"), _logic("U2", "OUT_2", decoupling=False)],
+    )
+
+    compiled = compile_design_ir(_load(tmp_path, spec), use_kicad=False)
+
+    # C1 serves U2 (switched off); U1 keeps an automatic capacitor in 0603.
+    assert _own_caps(compiled) == {"U1": [("VDD_3P3", "100nF", FP_0603)], "U2": []}
+    designer_capacitor = next(comp for comp in compiled.components if comp.source_ref == "C1")
+    assert designer_capacitor.footprint == FP_0805
+
+
+def test_design_decoupling_packages_are_validated_and_round_trip():
+    for bad in ({"footprint": "C_0603_1608Metric"}, {"footprint": ""}, {"footprint": 603}, {"bulk_footprint": ":C"}):
+        with pytest.raises(ValueError):
+            normalize_design_spec(_design([], decoupling=bad))
+
+    declared = {"auto": True, "footprint": FP_0603, "bulk_footprint": FP_1206}
+    canonical = design_ir_to_spec(normalize_design_spec(_design([], decoupling=declared)))
+
+    assert canonical["decoupling"] == declared
+    assert normalize_design_spec(canonical).decoupling == declared
+
+
+def test_an_unknown_declared_package_is_reported(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+
+    class _Library:
+        roots = [Path("footprints")]
+
+        def footprint_exists(self, footprint: str) -> bool:
+            return footprint != "Capacitor_SMD:C_0603_Typo"
+
+    monkeypatch.setattr("circuit_weaver.footprint_lib.KiCadFootprintLibrary", _Library)
+    spec = _design([], decoupling={"footprint": "Capacitor_SMD:C_0603_Typo", "bulk_footprint": FP_1206})
+
+    report = _validate(_load(tmp_path, spec))
+
+    missing = [m for m in _messages(report, "footprint-library-missing") if m["subject"].startswith("decoupling.")]
+    assert [(m["subject"], m["level"]) for m in missing] == [("decoupling.footprint", "warning")]

@@ -265,7 +265,8 @@ placement does not keep domains apart
 
 A part that declares supply pins (`power_pins`, in a spec `power_pins_extra`)
 gets one 100 nF capacitor per supply rail, returning to the part's own ground,
-and a 10 µF bulk capacitor when it has three or more rails. The same supply-pin
+and a 10 µF bulk capacitor when it has three or more rails. The top-level
+`decoupling` key and a block's own `decoupling` control this as design data. The same supply-pin
 declaration is what places the KiCad power flags, so it cannot be left out to
 avoid the capacitors.
 
@@ -327,6 +328,28 @@ digital:
   and a rejected spec at the design level, as is an unknown key in the mapping.
 - At the top level a list named `decoupling` is a category of blocks, like any
   other category name.
+
+### Package of automatic capacitors
+
+Automatic capacitors use 0402 for decoupling and 0805 for bulk unless the
+design states otherwise:
+
+```yaml
+decoupling:
+  footprint: Capacitor_SMD:C_0603_1608Metric        # decoupling capacitors
+  bulk_footprint: Capacitor_SMD:C_1206_3216Metric   # bulk capacitors
+```
+
+- Either key may be given alone, with or without `auto`.
+- A package that a part's own data names for a recommended capacitor still
+  wins. A recommended value with no package takes `footprint` below 1 µF and
+  `bulk_footprint` from 1 µF up.
+- Capacitors the design places itself, and capacitors a template builds, keep
+  their own packages.
+- A package must be written `Library:Footprint`; anything else is rejected when
+  the spec is normalized. A package missing from the local KiCad footprint
+  libraries is reported as `footprint-library-missing` on `decoupling.footprint`
+  or `decoupling.bulk_footprint`.
 
 ## Compilation
 

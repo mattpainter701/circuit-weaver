@@ -198,9 +198,13 @@ class DecouplingPolicy:
     more than once (design compilation, assembly manifest) and only the first
     run can see the spec. ``auto`` False means the pass adds no capacitor for
     the part; capacitors from the part's catalog entry or template stay.
+    ``footprint`` and ``bulk_footprint`` are the design's packages for the
+    capacitors the pass adds; empty means the built-in default.
     """
 
     auto: bool = True
+    footprint: str = ""
+    bulk_footprint: str = ""
 
 
 @dataclass
@@ -1972,11 +1976,25 @@ def _bypass_counts(comp: ComponentDef) -> dict[tuple[str, str], int]:
     return counts
 
 
-def _bypass_footprint_for_value(value: str) -> str:
+def _auto_bypass_footprints(comp: ComponentDef) -> tuple[str, str]:
+    """Return the (decoupling, bulk) packages for capacitors added to *comp*.
+
+    The design may state both as data (``decoupling.footprint`` and
+    ``decoupling.bulk_footprint``); otherwise the built-in 0402 and 0805
+    apply. A package named by the part's own recommendation still wins.
+    """
+    policy = comp.decoupling_policy
+    if policy is None:
+        return _AUTO_BYPASS_FP_HF, _AUTO_BYPASS_FP_BULK
+    return policy.footprint or _AUTO_BYPASS_FP_HF, policy.bulk_footprint or _AUTO_BYPASS_FP_BULK
+
+
+def _bypass_footprint_for_value(value: str, comp: ComponentDef) -> str:
+    decoupling_footprint, bulk_footprint = _auto_bypass_footprints(comp)
     upper = (value or "").strip().upper()
     if "UF" in upper or "MF" in upper:
-        return _AUTO_BYPASS_FP_BULK
-    return _AUTO_BYPASS_FP_HF
+        return bulk_footprint
+    return decoupling_footprint
 
 
 def _append_bypass_caps(
@@ -2006,7 +2024,7 @@ def _append_bypass_caps(
                 net=net,
                 gnd_net=gnd_net,
                 value=value,
-                footprint=footprint or _bypass_footprint_for_value(value),
+                footprint=footprint or _bypass_footprint_for_value(value, comp),
                 selection_policy=selection_policy,
                 confidence=confidence,
                 calculation_id=calculation_id,
@@ -2164,6 +2182,7 @@ def auto_generate_bypass_caps(components: list[ComponentDef]) -> int:
         if not power_nets:
             continue
         own_grounds = component_ground_nets(comp)
+        decoupling_footprint, bulk_footprint = _auto_bypass_footprints(comp)
 
         def _return_for(rail: str, recommended: str | None = None) -> str | None:
             # A curated recommendation may name the return, but only one of
@@ -2256,7 +2275,7 @@ def auto_generate_bypass_caps(components: list[ComponentDef]) -> int:
 
             # The central default is itself an explicit, versioned bounded
             # policy: 100nF within 10nF..1uF, never an unlabeled literal.
-            value, (minimum, maximum), footprint = _AUTO_BYPASS_VALUE_F, _AUTO_BYPASS_WINDOW_F, _AUTO_BYPASS_FP_HF
+            value, (minimum, maximum), footprint = _AUTO_BYPASS_VALUE_F, _AUTO_BYPASS_WINDOW_F, decoupling_footprint
             if recommendation is not None:
                 if recommendation.value is None or recommendation.fallback_min is None:
                     _withheld_bypass_trace(comp, net=net, reason="missing_basis")
@@ -2348,7 +2367,7 @@ def auto_generate_bypass_caps(components: list[ComponentDef]) -> int:
                         gnd_net=bulk_return,
                         value=_format_capacitance_value(recommendation.value),
                         count=recommendation.count,
-                        footprint=recommendation.footprint or _AUTO_BYPASS_FP_BULK,
+                        footprint=recommendation.footprint or bulk_footprint,
                         selection_policy=calculation.policy,
                         confidence=calculation.confidence,
                         calculation_id=calculation.id,
@@ -2356,7 +2375,7 @@ def auto_generate_bypass_caps(components: list[ComponentDef]) -> int:
                     )
             else:
                 value, minimum, maximum = 10e-6, 1e-6, 47e-6
-                footprint = _AUTO_BYPASS_FP_BULK
+                footprint = bulk_footprint
                 if recommendation is not None:
                     if recommendation.value is None or recommendation.fallback_min is None:
                         _withheld_bypass_trace(comp, net=main_rail, reason="missing_basis", kind="bulk_bypass")

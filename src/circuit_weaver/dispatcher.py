@@ -895,6 +895,45 @@ def _validate_external_pullups(compiled: CompiledDesign) -> list[ValidationMessa
     return messages
 
 
+def _validate_decoupling_packages(compiled: CompiledDesign) -> list[ValidationMessage]:
+    """Warn when a package declared for automatic capacitors is not a local footprint.
+
+    The declaration is design data applied to every automatic capacitor, so a
+    mistyped name would otherwise surface only as many unplaceable parts.
+    """
+    declared = getattr(compiled.ir, "decoupling", None) or {}
+    packages = [(key, str(declared[key])) for key in ("footprint", "bulk_footprint") if declared.get(key)]
+    if not packages:
+        return []
+    try:
+        from .footprint_lib import KiCadFootprintLibrary, official_kicad_footprint_url
+
+        fp_lib = KiCadFootprintLibrary()
+    except Exception:
+        return []
+    if not fp_lib.roots:
+        return []
+    messages: list[ValidationMessage] = []
+    for key, footprint in packages:
+        if fp_lib.footprint_exists(qualify_footprint(footprint)):
+            continue
+        messages.append(
+            ValidationMessage(
+                category="implementation",
+                code="footprint-library-missing",
+                level="warning",
+                subject=f"decoupling.{key}",
+                message=(
+                    f"Footprint '{footprint}' declared for automatic capacitors is not present in local KiCad "
+                    f"footprint libraries. Check the official KiCad footprint library at "
+                    f"{official_kicad_footprint_url(footprint)}"
+                ),
+                suggestion=f"Correct decoupling.{key} or remove it to use the default package.",
+            )
+        )
+    return messages
+
+
 def _validate_ground_domains(compiled: CompiledDesign) -> list[ValidationMessage]:
     """Reject parts that join two ground domains unless the spec says so.
 
@@ -2019,6 +2058,7 @@ def validate_design(
     structural, implementation = _validate_component_resolution(compiled)
     categories["structural"].extend(structural)
     categories["implementation"].extend(implementation)
+    categories["implementation"].extend(_validate_decoupling_packages(compiled))
     categories["structural"].extend(_validate_shared_net_interfaces(compiled))
     categories["electrical"].extend(_validate_required_support(compiled))
     categories["electrical"].extend(_validate_power_domains(compiled))

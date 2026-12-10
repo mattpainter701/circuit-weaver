@@ -687,13 +687,21 @@ def _apply_decoupling_choice(item: dict, comp: ComponentDef) -> None:
 
 
 def _apply_design_decoupling(declared: Any, components: list[ComponentDef]) -> None:
-    """Give every part that states no choice of its own the design's default."""
+    """Apply the design's ``decoupling`` declaration to every resolved part.
+
+    A part that states its own ``decoupling: true|false`` keeps that choice;
+    the packages of automatic capacitors are design-wide.
+    """
     policy = normalize_decoupling(declared)
     if not policy:
         return
     for comp in components:
-        if comp.decoupling_policy is None:
-            comp.decoupling_policy = DecouplingPolicy(auto=policy.get("auto", True))
+        own = comp.decoupling_policy
+        comp.decoupling_policy = DecouplingPolicy(
+            auto=own.auto if own is not None else policy.get("auto", True),
+            footprint=policy.get("footprint", ""),
+            bulk_footprint=policy.get("bulk_footprint", ""),
+        )
 
 
 def _apply_pinout_overrides(item: dict, comp: ComponentDef) -> None:

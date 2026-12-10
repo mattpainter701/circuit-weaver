@@ -35,7 +35,7 @@ _CANONICAL_KEYS = {
 _RESOLUTION_KEYS = ("components_db", "_source_path")
 _EXTERNAL_PULLUP_KEYS = {"nets", "provided_by", "rail", "reference"}
 _GROUND_BRIDGE_KEYS = {"nets", "reason"}
-_DECOUPLING_KEYS = {"auto"}
+_DECOUPLING_KEYS = {"auto", "footprint", "bulk_footprint"}
 _BLOCK_KINDS = {"template", "component"}
 _INTERFACE_DIRECTIONS = {"input", "output", "bidirectional", "passive"}
 _POWER_DIRECTIONS = {"source", "load", "bidirectional"}
@@ -380,10 +380,18 @@ def normalize_decoupling(raw: Any) -> dict[str, Any]:
         decoupling:
           auto: false              # the design places its own capacitors
 
-    Anything that is not plainly a boolean is rejected: a mistyped value must
-    not silently leave the automatic capacitors on, or switch them off. A
-    list under ``decoupling`` is a category of blocks with that name, as for
-    any other category, and declares nothing.
+    It also names the packages of the capacitors the automatic pass adds, in
+    place of the built-in 0402 (decoupling) and 0805 (bulk)::
+
+        decoupling:
+          footprint: Capacitor_SMD:C_0603_1608Metric
+          bulk_footprint: Capacitor_SMD:C_1206_3216Metric
+
+    Anything that is not plainly a boolean is rejected for ``auto``: a
+    mistyped value must not silently leave the automatic capacitors on, or
+    switch them off. A package must be written ``Library:Footprint``. A list
+    under ``decoupling`` is a category of blocks with that name, as for any
+    other category, and declares nothing.
     """
     if raw is None or isinstance(raw, list):
         return {}
@@ -400,6 +408,17 @@ def normalize_decoupling(raw: Any) -> dict[str, Any]:
         if not isinstance(raw["auto"], bool):
             raise ValueError("decoupling.auto must be true or false")
         normalized["auto"] = raw["auto"]
+    for key in ("footprint", "bulk_footprint"):
+        if key not in raw:
+            continue
+        value = raw[key]
+        library, _, name = value.strip().partition(":") if isinstance(value, str) else ("", "", "")
+        if not library.strip() or not name.strip():
+            raise ValueError(
+                f"decoupling.{key} must be a KiCad footprint written Library:Footprint, "
+                "for example Capacitor_SMD:C_0603_1608Metric"
+            )
+        normalized[key] = value.strip()
     return normalized
 
 
