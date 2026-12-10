@@ -111,6 +111,24 @@ the manifest instead of assuming filenames. Manifest paths are relative to its
 directory; verification fields distinguish generated-but-unverified output
 from a schematic checked by KiCad.
 
+**When final KiCad ERC finds errors**, `generate` exits 2 and publishes no
+schematic. Output from an earlier successful run is left as it was. Two things
+are kept for diagnosis:
+
+- `erc_report.json` in the output directory. Each violation has its `type`, the
+  `sheet` it is on (KiCad's hierarchical path, such as `/power/`) and the `net`
+  when it can be determined. The pin of a power symbol, which KiCad reports only
+  as `#PWR…`, is given the rail it names. `net` is `null` when the pins of one
+  violation are on different nets; each pin then carries its own `net`.
+- The rejected schematic set in `.circuit-weaver/rejected/` inside the output
+  directory, with a `REJECTED.txt` notice. Open its root schematic in KiCad and
+  run the electrical rules checker to see the markers. `rejected_schematic` in
+  the report and in the JSON error gives the path.
+
+The rejected set is not design output. Project discovery, status and the
+workflow stages do not read it, and the next `generate` run replaces it or
+removes it together with the report.
+
 The placement bundle is an exhaustive heuristic review aid, never a PCB or
 fabrication artifact. `placement_result.json` is published only after its
 reference inventory reconciles exactly with `assembly_manifest.json`.

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -25,6 +26,7 @@ from circuit_weaver.design_ir import design_ir_to_spec, normalize_design_spec
 from circuit_weaver.design_loader import compile_design_ir
 from circuit_weaver.dispatcher import (
     ERC_REPORT_FILENAME,
+    REJECTED_OUTPUT_DIR,
     KiCadVerificationError,
     _load_spec_file,
     generate_artifacts,
@@ -236,6 +238,110 @@ def test_failed_erc_keeps_violations_and_clears_on_success(tmp_path, elsewhere, 
     # The published canonical spec must resolve the same project parts.
     canonical = _load_spec_file(out / "canonical_spec.yaml")
     assert "unresolved-component" not in _codes(_validate(canonical))
+
+
+SUPPLY_HEADER = "CWTEST_SUPPLY_HEADER_2P"
+LOGIC_IC = "CWTEST_LOGIC_IC_4P"
+UNDRIVEN_RAIL_PARTS = [
+    {
+        "mpn": SUPPLY_HEADER,
+        "ref_prefix": "J",
+        "value": "Header",
+        "category": "connector",
+        "footprint": "Connector_PinHeader_2.54mm:PinHeader_1x02_P2.54mm_Vertical",
+        "pins": [
+            {"number": "1", "name": "P1", "electrical_type": "passive", "side": "L"},
+            {"number": "2", "name": "P2", "electrical_type": "passive", "side": "L"},
+        ],
+    },
+    {
+        "mpn": LOGIC_IC,
+        "ref_prefix": "U",
+        "value": "Logic IC",
+        "category": "logic",
+        "footprint": "Package_TO_SOT_SMD:SOT-23-6",
+        "pins": [
+            {"number": "1", "name": "VDD", "electrical_type": "power_in", "side": "L"},
+            {"number": "2", "name": "GND", "electrical_type": "power_in", "side": "L"},
+            {"number": "3", "name": "A", "electrical_type": "input", "side": "R"},
+            {"number": "4", "name": "Y", "electrical_type": "output", "side": "R"},
+        ],
+    },
+]
+
+
+def _undriven_rail_project(root: Path, *, supply_key: str) -> dict:
+    """One IC on rails fed from a passive header. As plain nets the rails have no driver."""
+    spec = {
+        "project": "CW_Test_Undriven_Rail",
+        "auto_repair": False,
+        "components_db": "parts/components.json",
+        "connectors": [
+            {"ic": SUPPLY_HEADER, "ref": "J1", supply_key: {"1": "VDD_3P3", "2": "GND"}},
+            {"ic": SUPPLY_HEADER, "ref": "J2", "pin_nets_extra": {"1": "SIG_A", "2": "SIG_Y"}},
+        ],
+        "ics": [{"ic": LOGIC_IC, "ref": "U1", "pin_nets_extra": {"3": "SIG_A", "4": "SIG_Y"}}],
+    }
+    spec["ics"][0].setdefault(supply_key, {}).update({"1": "VDD_3P3", "2": "GND"})
+    (root / "parts").mkdir(parents=True, exist_ok=True)
+    (root / "parts" / "components.json").write_text(json.dumps(UNDRIVEN_RAIL_PARTS), encoding="utf-8")
+    spec_path = root / "design.yaml"
+    spec_path.write_text(spec_to_yaml_text(spec), encoding="utf-8")
+    return _load_spec_file(spec_path)
+
+
+@pytest.mark.skip_category("optional-tool")
+def test_kicad_rejection_names_the_rail_and_keeps_the_schematic_to_open(tmp_path, elsewhere, monkeypatch, kicad_cli):
+    monkeypatch.setattr(erc_runner, "_kicad_cli_path", lambda: Path(kicad_cli))
+    out = tmp_path / "out"
+
+    with pytest.raises(KiCadVerificationError) as info:
+        generate_artifacts(
+            _undriven_rail_project(tmp_path / "proj", supply_key="pin_nets_extra"), output_dir=out, export_svg=False
+        )
+
+    report = json.loads((out / ERC_REPORT_FILENAME).read_text(encoding="utf-8"))
+    undriven = [row for row in report["violations"] if row["type"] == "power_pin_not_driven"]
+    assert {row["net"] for row in undriven} == {"VDD_3P3", "GND"}
+    assert all(row["sheet"].startswith("/") and row["sheet"] != "/" for row in undriven), "U1 is on a sub-sheet"
+    # Fail closed: the output holds no schematic. The rejected one is kept apart and opens in KiCad.
+    published = [path for path in out.rglob("*") if path.is_file() and ".circuit-weaver" not in path.parts]
+    assert not [path.name for path in published if path.suffix in {".kicad_sch", ".kicad_pro"}]
+    kept = out / report["rejected_schematic"]
+    assert kept.parent == out / REJECTED_OUTPUT_DIR
+    assert info.value.rejected_schematic == report["rejected_schematic"]
+    reopened = erc_runner.run_erc(kept)
+    assert reopened.status == "ok"
+    assert sorted(v.net for v in reopened.violations if v.type == "power_pin_not_driven") == ["GND", "VDD_3P3"]
+
+    # Declared as power pins the rails get their flag, and the rejection evidence is withdrawn.
+    result = generate_artifacts(
+        _undriven_rail_project(tmp_path / "proj", supply_key="power_pins_extra"), output_dir=out, export_svg=False
+    )
+    assert result["kicad_verified"] is True
+    assert not (out / REJECTED_OUTPUT_DIR).exists()
+    assert not (out / ERC_REPORT_FILENAME).exists()
+
+    # Without its flags KiCad reports the hidden pin of a power symbol, which
+    # no netlist lists. That item carried only "#PWR…" and a coordinate.
+    unflagged = tmp_path / "unflagged"
+    unflagged.mkdir()
+    for source in out.iterdir():
+        if source.suffix not in {".kicad_sch", ".kicad_pro", ".kicad_sym"} and source.name != "sym-lib-table":
+            continue
+        text = source.read_text(encoding="utf-8")
+        if source.suffix == ".kicad_sch":
+            while (flag := re.search(r'\(symbol\s*\(lib_id\s+"[^"]*PWR_FLAG"\)', text)) is not None:
+                text = text.replace(erc_runner._balanced_block(text, flag.start()), "", 1)
+        (unflagged / source.name).write_text(text, encoding="utf-8")
+    hidden = [
+        violation
+        for violation in erc_runner.run_erc(unflagged / Path(result["root_schematic"]).name).violations
+        if any("#PWR" in str(item.get("description")) for item in violation.items)
+    ]
+    assert hidden, "KiCad should report the undriven power-symbol pins"
+    assert {violation.net for violation in hidden} <= {"VDD_3P3", "GND"}
+    assert all(violation.sheet for violation in hidden)
 
 
 def test_mcp_generate_reports_erc_violations(tmp_path, elsewhere, monkeypatch):

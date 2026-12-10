@@ -3410,6 +3410,15 @@ class KiCadVerificationError(ValueError):
     def __init__(self, message: str, *, erc: dict[str, Any]):
         super().__init__(message)
         self.erc = erc
+        self.rejected_schematic = ""
+
+    def keep_rejected_schematic(self, relative: str) -> None:
+        """Record where, relative to the output directory, the rejected root schematic was kept."""
+        self.rejected_schematic = relative
+        self.erc["rejected_schematic"] = relative
+        self.args = (
+            f"{self.args[0]}. The rejected schematic is kept for inspection at {relative}; it is not design output.",
+        )
 
 
 def _erc_report_payload(erc: dict[str, Any], output_dir: Path) -> dict[str, Any]:
@@ -3439,6 +3448,106 @@ def _erc_error_digest(erc: dict[str, Any], limit: int = 3) -> str:
     if len(ordered) > limit:
         parts.append(f"+{len(ordered) - limit} more type(s)")
     return ", ".join(parts)
+
+
+# The schematic set KiCad rejected is kept under the reserved state folder:
+# publication never owns or publishes anything there, and project discovery,
+# inventory and workflow inputs do not read it, so it cannot pass for output.
+REJECTED_OUTPUT_DIR = Path(".circuit-weaver") / "rejected"
+_REJECTED_NOTICE_FILENAME = "REJECTED.txt"
+_REJECTED_SCHEMATIC_SUFFIXES = frozenset({".kicad_sch", ".kicad_pro", ".kicad_sym"})
+_REJECTED_SCHEMATIC_NAMES = frozenset({"sym-lib-table"})
+_REJECTED_NOTICE = (
+    "Final KiCad ERC rejected this schematic. Circuit Weaver did not publish it and it is not design output.\n"
+    "\n"
+    "Open {root} in KiCad and run the electrical rules checker to see the markers listed in\n"
+    "{report} in the output directory. Do not build, order or hand off from these files.\n"
+    "The next generate run replaces or removes this folder.\n"
+)
+
+
+def _rejected_output_dir(output_dir: Path) -> Path | None:
+    """Return the folder for a rejected schematic set, or None when it is not safely ours."""
+    state_dir = output_dir / REJECTED_OUTPUT_DIR.parent
+    target = output_dir / REJECTED_OUTPUT_DIR
+    try:
+        if state_dir.is_symlink() or target.is_symlink():
+            return None
+        if (state_dir.exists() and not state_dir.is_dir()) or (target.exists() and not target.is_dir()):
+            return None
+        target.resolve(strict=False).relative_to(output_dir.resolve(strict=False))
+        # Only a folder this module wrote (or an empty one) may be replaced.
+        if target.is_dir() and any(target.iterdir()) and not (target / _REJECTED_NOTICE_FILENAME).is_file():
+            return None
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return target
+
+
+def _discard_rejected_schematics(output_dir: Path) -> bool:
+    """Remove an earlier rejected set; False when the folder cannot be safely reused."""
+    target = _rejected_output_dir(output_dir)
+    if target is None:
+        _logger.warning(
+            "Leaving %s untouched: it is not a Circuit Weaver rejected-schematic folder", REJECTED_OUTPUT_DIR
+        )
+        return False
+    try:
+        if target.exists():
+            shutil.rmtree(target)
+        if target.parent.is_dir() and not any(target.parent.iterdir()):
+            target.parent.rmdir()
+    except OSError as exc:
+        _logger.warning("Could not remove the earlier rejected schematic in %s: %s", target, exc)
+        return False
+    return True
+
+
+def _retain_rejected_schematics(staging_dir: Path, output_dir: Path, error: BaseException) -> None:
+    """Keep the schematic final KiCad ERC rejected, apart from accepted output.
+
+    Failing closed removes the schematic from the output directory, which left
+    nothing to open in KiCad. A rejected set from an earlier run never
+    survives: it is replaced by this run's, or removed when this run failed
+    for another reason. Never raises; the generation error stays the error.
+    """
+    try:
+        reusable = _discard_rejected_schematics(output_dir)
+        if not reusable or not isinstance(error, KiCadVerificationError):
+            return
+        target = output_dir / REJECTED_OUTPUT_DIR
+        root_relative = str(error.erc.get("schematic") or "")
+        try:
+            for source in sorted(staging_dir.rglob("*")):
+                relative = source.relative_to(staging_dir)
+                if ".circuit-weaver" in relative.parts or source.is_symlink() or not source.is_file():
+                    continue
+                if (
+                    source.suffix.casefold() not in _REJECTED_SCHEMATIC_SUFFIXES
+                    and source.name not in _REJECTED_SCHEMATIC_NAMES
+                ):
+                    continue
+                destination = target / relative
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source, destination)
+            if not root_relative or not (target / root_relative).is_file():
+                raise OSError("the rejected root schematic was not found in staging")
+            (target / _REJECTED_NOTICE_FILENAME).write_text(
+                _REJECTED_NOTICE.format(root=Path(root_relative).name, report=ERC_REPORT_FILENAME),
+                encoding="utf-8",
+                newline="",
+            )
+        except OSError as exc:
+            # A partial set would be worse than none: it would not open as rejected.
+            shutil.rmtree(target, ignore_errors=True)
+            _logger.warning("Could not keep the rejected schematic in %s: %s", target, exc)
+            return
+        error.keep_rejected_schematic((REJECTED_OUTPUT_DIR / root_relative).as_posix())
+        staged_report = staging_dir / ERC_REPORT_FILENAME
+        if staged_report.is_file() and not staged_report.is_symlink():
+            staged_report.write_text(json.dumps(error.erc, indent=2) + "\n", encoding="utf-8", newline="")
+    except Exception as exc:  # Diagnostics must never replace the generation error.
+        _logger.warning("Could not keep the rejected schematic for %s: %s", output_dir, exc)
 
 
 def _retain_failed_generation_logs(staging_dir: Path, output_dir: Path) -> None:
@@ -3755,8 +3864,11 @@ def _generate_artifacts_transaction_locked(
         stale_erc = output_path / ERC_REPORT_FILENAME
         if stale_erc.is_file() and not stale_erc.is_symlink():
             stale_erc.unlink(missing_ok=True)
+        _discard_rejected_schematics(output_path)
         return result
-    except BaseException:
+    except BaseException as exc:
+        # Before the report is retained: it then names the kept schematic.
+        _retain_rejected_schematics(staging_path, output_path, exc)
         _retain_failed_generation_logs(staging_path, output_path)
         raise
     finally:
@@ -5173,6 +5285,8 @@ def _main_dispatch(args, log_workflow_step):  # noqa: C901  # large CLI dispatch
             if isinstance(erc, dict):
                 payload["erc"] = erc
                 payload["erc_report"] = str(Path(args.output) / ERC_REPORT_FILENAME)
+                if erc.get("rejected_schematic"):
+                    payload["rejected_schematic"] = str(Path(args.output) / str(erc["rejected_schematic"]))
             _print_json(payload)
             raise SystemExit(2) from None
         if auto_source and "auto_source_summary" in result:

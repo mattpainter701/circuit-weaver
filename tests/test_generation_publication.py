@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from circuit_weaver import dispatcher, project_state
+from circuit_weaver import dispatcher, project_state, project_workflow
 from circuit_weaver.project_state import (
     get_project_state_summary,
     load_project_state,
@@ -308,3 +308,157 @@ def test_deep_output_keeps_native_staging_and_replacement_paths_below_max_path(
     assert (output / filename).read_text(encoding="utf-8") == "native project"
     assert any(path.parent.name.startswith(".cw-b-") for path in observed)
     assert any(path.parent.name.startswith(".cw-s-") for path in observed)
+
+
+def _rejected_by_final_erc(_spec: dict, *, output_dir: str | Path, **_kwargs):
+    """Stage a complete schematic set, then fail exactly as final KiCad ERC does."""
+    staging = Path(output_dir)
+    (staging / "Transactional.kicad_sch").write_text("(kicad_sch rejected-root)", encoding="utf-8")
+    (staging / "power.kicad_sch").write_text("(kicad_sch rejected-sheet)", encoding="utf-8")
+    (staging / "Transactional.kicad_pro").write_text("{}", encoding="utf-8")
+    (staging / "CircuitWeaver.kicad_sym").write_text("(kicad_symbol_lib)", encoding="utf-8")
+    (staging / "sym-lib-table").write_text("(sym_lib_table)", encoding="utf-8")
+    (staging / "Transactional_bom.csv").write_text("ref,value\n", encoding="utf-8")
+    erc = {
+        "status": "ok",
+        "schematic": "Transactional.kicad_sch",
+        "errors": 1,
+        "warnings": 0,
+        "skip_reason": "",
+        "violations": [
+            {
+                "type": "power_pin_not_driven",
+                "description": "Input Power pin not driven by any Output Power pins",
+                "severity": "error",
+                "sheet": "/power/",
+                "net": "VDD_3P3",
+                "items": [{"description": "Symbol U1 Pin 1 [VDD, Power input, Line]", "net": "VDD_3P3"}],
+            }
+        ],
+    }
+    (staging / dispatcher.ERC_REPORT_FILENAME).write_text(json.dumps(erc), encoding="utf-8")
+    raise dispatcher.KiCadVerificationError("Final KiCad ERC found 1 error(s)", erc=erc)
+
+
+def _generate(output: Path, spec: Path):
+    return dispatcher.generate_artifacts({"project": "Transactional", "blocks": []}, output_dir=output, spec_path=spec)
+
+
+def test_final_erc_rejection_keeps_the_schematic_apart_from_accepted_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Failing closed used to delete the only file the ERC report referred to.
+    spec, output, root, stale_sheet = _seed_owned_output(tmp_path / "project")
+    inventory_before = project_state._inventory(tmp_path / "project")
+    monkeypatch.setattr(dispatcher, "_generate_artifacts_in_place", _rejected_by_final_erc)
+
+    with pytest.raises(dispatcher.KiCadVerificationError) as info:
+        _generate(output, spec)
+
+    rejected = output / dispatcher.REJECTED_OUTPUT_DIR
+    kept_root = ".circuit-weaver/rejected/Transactional.kicad_sch"
+    assert sorted(path.name for path in rejected.iterdir()) == [
+        "CircuitWeaver.kicad_sym",
+        "REJECTED.txt",
+        "Transactional.kicad_pro",
+        "Transactional.kicad_sch",
+        "power.kicad_sch",
+        "sym-lib-table",
+    ]
+    assert (rejected / "Transactional.kicad_sch").read_text(encoding="utf-8") == "(kicad_sch rejected-root)"
+    assert "not design output" in (rejected / "REJECTED.txt").read_text(encoding="utf-8")
+    assert info.value.rejected_schematic == kept_root
+    assert kept_root in str(info.value)
+    report = json.loads((output / dispatcher.ERC_REPORT_FILENAME).read_text(encoding="utf-8"))
+    assert report["rejected_schematic"] == kept_root
+    assert (output / report["rejected_schematic"]).is_file()
+
+    # The fail-closed contract is unchanged: nothing rejected is published,
+    # the earlier accepted output is intact and still the only recorded one.
+    assert root.read_text(encoding="utf-8") == "(kicad_sch old-root)"
+    assert stale_sheet.read_text(encoding="utf-8") == "(kicad_sch stale-sheet)"
+    assert not (output / "power.kicad_sch").exists()
+    assert not (output / "Transactional.kicad_pro").exists()
+    assert not (output / "Transactional_bom.csv").exists()
+    state = load_project_state(output)
+    assert state is not None
+    assert state.status == "generation_failed"
+    assert {Path(record["path"]).name for record in state.artifacts} == {
+        "Transactional.kicad_sch",
+        "obsolete_power.kicad_sch",
+        "sdkconfig.defaults",
+    }
+    # Readers of accepted output do not see the rejected set.
+    assert project_state._inventory(tmp_path / "project") == inventory_before
+    assert project_workflow._hierarchical_schematic_inputs(tmp_path / "project", root) == sorted(
+        [root, stale_sheet], key=lambda path: str(path).casefold()
+    )
+    assert not any(
+        ".circuit-weaver" in path.parts for path in project_workflow._custom_footprint_inputs(tmp_path / "project")
+    )
+
+
+def test_final_erc_rejection_leaves_no_schematic_in_a_new_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    output = tmp_path / "project" / "output"
+    monkeypatch.setattr(dispatcher, "_generate_artifacts_in_place", _rejected_by_final_erc)
+
+    with pytest.raises(dispatcher.KiCadVerificationError):
+        dispatcher.generate_artifacts({"project": "Transactional", "blocks": []}, output_dir=output)
+
+    outside_rejected = [
+        path.relative_to(output).as_posix()
+        for path in output.rglob("*")
+        if path.is_file() and ".circuit-weaver" not in path.relative_to(output).parts
+    ]
+    assert dispatcher.ERC_REPORT_FILENAME in outside_rejected
+    assert not [name for name in outside_rejected if name.endswith((".kicad_sch", ".kicad_pro", ".kicad_sym"))]
+    assert (output / dispatcher.REJECTED_OUTPUT_DIR / "Transactional.kicad_sch").is_file()
+
+
+@pytest.mark.parametrize("next_run", ["fails_for_another_reason", "succeeds"])
+def test_rejected_schematic_does_not_outlive_the_next_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, next_run: str
+) -> None:
+    spec, output, _root, _stale_sheet = _seed_owned_output(tmp_path / "project")
+    monkeypatch.setattr(dispatcher, "_generate_artifacts_in_place", _rejected_by_final_erc)
+    with pytest.raises(dispatcher.KiCadVerificationError):
+        _generate(output, spec)
+    assert (output / dispatcher.REJECTED_OUTPUT_DIR).is_dir()
+
+    if next_run == "succeeds":
+        monkeypatch.setattr(dispatcher, "_generate_artifacts_in_place", _successful_staged_generation)
+        _generate(output, spec)
+    else:
+
+        def fail_before_erc(_spec: dict, *, output_dir: str | Path, **_kwargs):
+            raise RuntimeError("simulated generator failure")
+
+        monkeypatch.setattr(dispatcher, "_generate_artifacts_in_place", fail_before_erc)
+        with pytest.raises(RuntimeError, match="simulated generator failure"):
+            _generate(output, spec)
+
+    # A schematic from an earlier rejection would misdescribe this run.
+    assert not (output / ".circuit-weaver").exists()
+    assert not (output / dispatcher.ERC_REPORT_FILENAME).exists()
+
+
+def test_rejection_never_replaces_a_folder_it_did_not_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spec, output, root, _stale_sheet = _seed_owned_output(tmp_path / "project")
+    foreign = output / dispatcher.REJECTED_OUTPUT_DIR
+    foreign.mkdir(parents=True)
+    (foreign / "notes.txt").write_text("not ours\n", encoding="utf-8")
+    monkeypatch.setattr(dispatcher, "_generate_artifacts_in_place", _rejected_by_final_erc)
+
+    with pytest.raises(dispatcher.KiCadVerificationError) as info:
+        _generate(output, spec)
+
+    assert [path.name for path in foreign.iterdir()] == ["notes.txt"]
+    assert info.value.rejected_schematic == ""
+    assert "rejected_schematic" not in json.loads(
+        (output / dispatcher.ERC_REPORT_FILENAME).read_text(encoding="utf-8")
+    )
+    assert root.read_text(encoding="utf-8") == "(kicad_sch old-root)"
