@@ -6506,9 +6506,16 @@ def _main_dispatch(args, log_workflow_step):  # noqa: C901  # large CLI dispatch
         raise SystemExit(0 if report.all_ok else 1)
 
     if args.command == "manufacturing-readiness":
-        from .manufacturing_readiness import read_manufacturing_readiness
+        from .manufacturing_readiness import ReadinessContractError, read_manufacturing_readiness
 
-        readiness = read_manufacturing_readiness(args.path)
+        try:
+            readiness = read_manufacturing_readiness(args.path)
+        except ReadinessContractError as exc:
+            if getattr(args, "json_output", False):
+                _print_json({"status": "error", "message": str(exc), "path": str(args.path)})
+            else:
+                print(f"Error: {exc}", file=sys.stderr)
+            raise SystemExit(1) from exc
         if getattr(args, "json_output", False):
             _print_json(readiness.to_dict())
         else:

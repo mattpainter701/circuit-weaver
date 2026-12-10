@@ -274,6 +274,28 @@ class TestSimulateCLI:
         assert json.loads(capsys.readouterr().out) == payload
 
 
+# ── manufacturing-readiness ───────────────────────────────────────────────
+
+class TestManufacturingReadinessCLI:
+    @pytest.mark.parametrize("json_flag", [True, False])
+    def test_missing_readiness_file_is_a_clear_error(self, tmp_path, monkeypatch, capsys, json_flag):
+        from circuit_weaver import dispatcher
+
+        argv = ["circuit-weaver", "manufacturing-readiness", str(tmp_path)] + (["--json"] if json_flag else [])
+        monkeypatch.setattr(sys, "argv", argv)
+        with pytest.raises(SystemExit) as exc:
+            dispatcher.main()
+        assert exc.value.code == 1
+        captured = capsys.readouterr()
+        if json_flag:
+            payload = json.loads(captured.out)
+            assert payload["status"] == "error"
+            assert "manufacturing_readiness.json" in payload["message"]
+        else:
+            assert captured.err.startswith("Error: cannot read manufacturing readiness")
+            assert "Traceback" not in captured.err
+
+
 # ── confidence ────────────────────────────────────────────────────────────
 
 class TestConfidenceCLI:

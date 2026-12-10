@@ -14,6 +14,7 @@
 - The I2C pull-up check and `auto_repair` recognise resistors placed in the spec from an I2C line to a supply rail. Validation no longer reports a missing pull-up for them, and `auto_repair` no longer adds a second set. Pull-down, series and zero-ohm resistors still do not count.
 - The `rs485_transceiver` template takes `gnd_net` for its ground, decoupling and B-line bias, and `re_n_net` to drive RE_N separately from DE. `mode: receive_only` builds a listen-only node: DE and RE_N are tied to `gnd_net`, DI is an explicit no-connect unless `txd_net` is given, and no bias or termination is added unless requested. The half-duplex defaults, including `failsafe_bias: true`, are unchanged. [Templates](docs/templates.md#rs485_transceiver)
 - The workflow `build` stage uses the board outline declared in the design's `pcb_constraints` when `--options-json` omits `board_width_mm` or `board_height_mm`, instead of stopping with `dimensions_required`. [Project workflows](docs/project-workflows.md)
+- `manufacturing-readiness` reports a missing or unreadable `output/manufacturing_readiness.json` as an error (exit 1, a JSON error object with `--json`) instead of a Python traceback.
 
 ## [0.38.0] - 2026-11-25
 
