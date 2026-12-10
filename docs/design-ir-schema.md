@@ -258,6 +258,37 @@ ground domain gets the `ground-domains-not-separated` warning, because automatic
 placement does not keep domains apart
 ([validation codes](validation-codes.md#ground-domains-in-placement)).
 
+## Automatic Decoupling
+
+A part that declares supply pins (`power_pins`, in a spec `power_pins_extra`)
+gets one 100 nF capacitor per supply rail, returning to the part's own ground,
+and a 10 µF bulk capacitor when it has three or more rails. The same supply-pin
+declaration is what places the KiCad power flags, so it cannot be left out to
+avoid the capacitors.
+
+A capacitor the design already places takes the place of the automatic one:
+
+```yaml
+digital:
+  - ic: MY_LOGIC_IC
+    ref: U1
+    section: logic
+    power_pins_extra: {"1": VDD_3P3, "8": GND}
+  - ref: C1                    # counts as U1's decoupling capacitor
+    value: 100nF
+    footprint: Capacitor_SMD:C_0603_1608Metric
+    section: logic
+    pin_nets_extra: {"1": VDD_3P3, "2": GND}
+```
+
+The capacitor must sit between the net of the supply pin and the part's own
+ground for that rail, and have a capacitance the automatic pass would accept
+there (10 nF to 1 µF by default). Capacitors are matched to parts one-to-one,
+so one capacitor on a rail shared by five parts covers one of them and the
+other four still get an automatic capacitor. The full matching rule is under
+[decoupling](validation-codes.md#decoupling); validation lists each match as
+`decoupling-explicit`.
+
 ## Compilation
 
 The YAML spec is compiled to Design IR by `compile_design_ir()`:

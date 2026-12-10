@@ -37,6 +37,7 @@ from .component_db import (
     PresentationWiringPolicy,
     component_ground_nets,
     decoupling_cap_returns_ok,
+    explicit_decoupling_allocation,
     infer_rail_returns,
     is_ground_net,
     unresolved_decoupling_returns,
@@ -976,6 +977,29 @@ def _validate_ground_domains(compiled: CompiledDesign) -> list[ValidationMessage
             ),
             suggestion=f"Declare the capacitor for {rail} explicitly, returning to the ground of that supply domain.",
         ))
+
+    # Say which capacitors of the design were taken as a part's decoupling, so
+    # the one-to-one match is visible instead of a silently shorter parts list.
+    matched: dict[int, list[str]] = {}
+    for (part_id, rail), capacitor in explicit_decoupling_allocation(components).items():
+        matched.setdefault(part_id, []).append(f"{capacitor.source_ref or capacitor.mpn} on {rail}")
+    for comp in components:
+        if id(comp) not in matched:
+            continue
+        ref = comp.source_ref or comp.mpn
+        messages.append(ValidationMessage(
+            category="electrical",
+            code="decoupling-explicit",
+            level="info",
+            subject=ref,
+            message=(
+                f"Capacitors placed in the design decouple {ref}: {', '.join(sorted(matched[id(comp)]))}; "
+                "each takes the place of one automatic capacitor"
+            ),
+            suggestion=(
+                "Each design capacitor is matched to one part. A part without a match keeps its automatic capacitor."
+            ),
+        ))
     return messages
 
 
@@ -1648,6 +1672,8 @@ def _validate_power_domain_consistency(compiled: CompiledDesign) -> list[Validat
     # the component's own ground for that rail (never to another domain).
     rail_returns = infer_rail_returns(compiled.components)
     design_grounds = set().union(*(component_ground_nets(comp) for comp in compiled.components))
+    # A capacitor the design places itself counts for the part it is matched to.
+    explicit_caps = explicit_decoupling_allocation(compiled.components)
     for comp in compiled.components:
         if comp.ref_prefix.upper() != "U":
             continue
@@ -1655,7 +1681,7 @@ def _validate_power_domain_consistency(compiled: CompiledDesign) -> list[Validat
         for req in comp.power_reqs:
             voltage = _power_number(req, "v_nominal", "voltage")
             if req.net and not is_ground_net(req.net):
-                if not any(
+                if (id(comp), req.net) not in explicit_caps and not any(
                     bc.net == req.net
                     and decoupling_cap_returns_ok(comp, req.net, bc.gnd_net, rail_returns, design_grounds)
                     for bc in comp.bypass_caps

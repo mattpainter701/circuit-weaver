@@ -16,6 +16,8 @@ from .component_db import (
     decoupling_return_net,
     infer_rail_returns,
     is_ground_net,
+    parse_capacitance_farads,
+    spec_rail_capacitors,
 )
 
 _KNOWN_RAIL_VOLTAGES = {
@@ -324,12 +326,7 @@ def _parse_resistance_ohms(value: str) -> float | None:
 
 
 def _parse_capacitance_f(value: str) -> float | None:
-    raw = (value or "").strip().replace(" ", "").replace("µ", "u").replace("μ", "u").lower()
-    match = re.match(r"([\d.]+)(pf|nf|uf|mf|f)(?=[^a-z]|$)", raw)
-    if not match:
-        return None
-    number, unit = match.groups()
-    return float(number) * {"pf": 1e-12, "nf": 1e-9, "uf": 1e-6, "mf": 1e-3, "f": 1.0}[unit]
+    return parse_capacitance_farads(value)
 
 
 def _parse_inductance_h(value: str) -> float | None:
@@ -595,24 +592,10 @@ def _validate_decoupling(components: list[ComponentDef]) -> list[ValidationIssue
     """
     rail_returns = infer_rail_returns(components)
     design_grounds = set().union(*(component_ground_nets(comp) for comp in components)) if components else set()
-    standalone_caps: list[tuple[str, str, float]] = []
-    for comp in components:
-        if comp.ref_prefix.upper() != "C":
-            continue
-        cap_f = _parse_capacitance_f(comp.source_value or comp.value)
-        if not cap_f:
-            continue
-        nets = []
-        for pin in comp.pins:
-            net = comp.power_pins.get(pin.number) or comp.pin_nets.get(pin.number)
-            if net:
-                nets.append(net)
-        if len(nets) != 2:
-            continue
-        non_ground = [net for net in nets if not _is_ground_net(net)]
-        ground = [net for net in nets if _is_ground_net(net)]
-        if len(non_ground) == 1 and ground:
-            standalone_caps.append((non_ground[0], ground[0], cap_f))
+    standalone_caps: list[tuple[str, str, float]] = [
+        (rail, ground, _parse_capacitance_f(cap.source_value or cap.value) or 0.0)
+        for cap, rail, ground in spec_rail_capacitors(components)
+    ]
 
     issues = []
     for comp in components:

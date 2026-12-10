@@ -72,6 +72,17 @@ The category also carries one **warning**, which never blocks generation or plac
 
 **Fix:** Add a 100 nF ceramic capacitor (C0G or X7R) close to each VCC/GND pair. Bulk caps (10–100 µF) for regulators.
 
+**Capacitors placed in the design.** Circuit Weaver adds one decoupling capacitor per supply rail of each part that declares supply pins (`power_pins`, in a spec `power_pins_extra`). A capacitor the design already places takes the place of that automatic capacitor, so the rail does not get two:
+
+- The capacitor is a two-terminal `C` part of the design, connected between the net of the part's supply pin and the part's own ground for that rail. A capacitor on another net or to another ground domain does not count.
+- Its capacitance is one the automatic pass would accept on that rail: 10 nF to 1 µF by default, the declared bounds when the part data recommends a range, exactly the recommended value when the part data cites a datasheet value. A 10 µF bulk capacitor on the rail is not a decoupling capacitor for any one part.
+- The match is one-to-one. Each capacitor serves one part, and each rail of a part takes one capacitor. One capacitor on a rail shared by five parts covers one of them; the other four still get an automatic capacitor. Spare capacitors change nothing.
+- Each capacitor, in reference order (`C2` before `C10`), goes to the first part not yet served in this order: a part in the capacitor's own `section`, a part with no capacitor of its own on that rail from its catalog entry or template, then reference order.
+- When the part data recommends several capacitors on a rail, a design capacitor counts as one of them and the rest are still added.
+- The bulk capacitor added to a part with three or more supply rails is separate and is still added.
+
+`decoupling-explicit` (info) names, per part, the design capacitors that were matched to it.
+
 ---
 
 ### ground-domains
@@ -82,7 +93,7 @@ Automatic decoupling uses the same rule: each capacitor returns to the ground pi
 
 **Sub-codes:**
 - `ground-domain-bridge` — a part joins two ground domains. **Error** when Circuit Weaver added the part (support capacitor or strap); **warning** when the design spec placed it.
-- `decoupling-return-unresolved` — warning: no capacitor was added for a rail because its return ground is ambiguous.
+- `decoupling-return-unresolved` — warning: no capacitor was added for a rail because its return ground is ambiguous. A capacitor placed in the design from that rail to one of the part's grounds resolves it (see [decoupling](#decoupling)).
 - `ground-bridge-declared` — info: a join listed under `ground_bridges` (see [design IR schema](design-ir-schema.md#ground-bridges-ground_bridges)).
 - `ground-bridge-unknown-net` — error: a `ground_bridges` entry names a net no part uses.
 

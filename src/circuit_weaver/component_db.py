@@ -455,6 +455,16 @@ def _capacitance_value_f(value: object) -> float:
     return float(magnitude) * scale
 
 
+def parse_capacitance_farads(value: str | None) -> float | None:
+    """Read a capacitance from a value text such as ``100nF`` or ``10uF 0805``."""
+    raw = (value or "").strip().replace(" ", "").replace("µ", "u").replace("μ", "u").lower()
+    match = re.match(r"([\d.]+)(pf|nf|uf|mf|f)(?=[^a-z]|$)", raw)
+    if not match:
+        return None
+    number, unit = match.groups()
+    return float(number) * {"pf": 1e-12, "nf": 1e-9, "uf": 1e-6, "mf": 1e-3, "f": 1.0}[unit]
+
+
 def _format_capacitance_value(farads: float) -> str:
     """Format a normalized capacitance without importing the builder layer."""
     if farads >= 1e-3:
@@ -1600,6 +1610,10 @@ _GROUND_NETS = frozenset({"GND", "AGND", "DGND", "GNDA", "GNDD", "VSS", "VSSA"})
 # Minimum pin count for an IC to get auto-decoupling (skip simple passives/connectors)
 _AUTO_BYPASS_MIN_PINS = 6
 
+# Default automatic decoupling policy: 100 nF, accepted between 10 nF and 1 uF.
+_AUTO_BYPASS_VALUE_F = 100e-9
+_AUTO_BYPASS_WINDOW_F = (10e-9, 1e-6)
+
 
 def is_ground_net(net: str | None) -> bool:
     """Return True when *net* names a ground return by naming convention."""
@@ -1775,21 +1789,141 @@ def _auto_bypass_candidate(comp: ComponentDef) -> bool:
     return is_power_ic or len(comp.pins) >= _AUTO_BYPASS_MIN_PINS
 
 
+def spec_rail_capacitors(components: Iterable[ComponentDef]) -> list[tuple[ComponentDef, str, str]]:
+    """List ``(capacitor, rail, ground)`` for capacitors the design itself places.
+
+    A capacitor counts when it is a part of the design (a ``C`` designator and
+    a readable capacitance) with exactly two connected pins, one on a ground
+    net and the other on any other net. Support capacitors that belong to
+    another part live in that part's ``bypass_caps`` and are not listed.
+    """
+    found: list[tuple[ComponentDef, str, str]] = []
+    for comp in components:
+        if comp.ref_prefix.upper() != "C":
+            continue
+        if not parse_capacitance_farads(comp.source_value or comp.value):
+            continue
+        nets = [
+            str(net) for pin in comp.pins if (net := comp.power_pins.get(pin.number) or comp.pin_nets.get(pin.number))
+        ]
+        if len(nets) != 2:
+            continue
+        rails = [net for net in nets if not is_ground_net(net)]
+        grounds = [net for net in nets if is_ground_net(net)]
+        if len(rails) == 1 and grounds:
+            found.append((comp, rails[0], grounds[0]))
+    return found
+
+
+def _natural_ref_key(text: str) -> tuple:
+    """Order references the way a reader does: ``C2`` before ``C10``."""
+    return tuple((0, int(part), "") if part.isdigit() else (1, 0, part) for part in re.split(r"(\d+)", text) if part)
+
+
+def _explicit_decoupling_window(comp: ComponentDef, rail: str) -> tuple[float, float] | None:
+    """Capacitance a design capacitor needs to stand in for the automatic one on *rail*.
+
+    It is the range the automatic pass itself would accept there: the default
+    policy window, the declared fallback bounds of the part's recommendation,
+    or exactly the datasheet value. ``None`` when the automatic pass would not
+    choose a capacitor for the rail (conflicting or incomplete part data).
+    """
+    selection = comp.select_passive_recommendation("regulator_io_cap", "decoupling", net=rail)
+    if selection.outcome in {"conflict", "out_of_bounds"}:
+        return None
+    recommendation = selection.recommendation
+    if recommendation is None:
+        return _AUTO_BYPASS_WINDOW_F
+    if recommendation.value is None or recommendation.precedence_policy == "equation":
+        return None
+    if recommendation.precedence_policy == "datasheet":
+        return (recommendation.value, recommendation.value)
+    if recommendation.fallback_min is None or recommendation.fallback_max is None:
+        return None
+    return (recommendation.fallback_min, recommendation.fallback_max)
+
+
+def explicit_decoupling_allocation(components: Iterable[ComponentDef]) -> dict[tuple[int, str], ComponentDef]:
+    """Match capacitors placed in the design to the part rails they decouple.
+
+    Returns ``{(id(part), rail): capacitor}``. A design capacitor (see
+    ``spec_rail_capacitors``) stands in for one automatic decoupling capacitor
+    of a part when it sits on the very net of that part's supply pin, returns
+    to that part's own ground for the rail, and has a capacitance the
+    automatic pass would itself accept there (so a bulk capacitor on the rail
+    is not taken for a decoupling capacitor). The match is one-to-one: each
+    capacitor serves one part and each rail of a part takes one capacitor, so
+    a single capacitor on a rail shared by five parts covers one of them and
+    the other four are still decoupled automatically.
+
+    Each capacitor, in reference order, goes to the first unserved part in this
+    order: parts in the capacitor's own section, parts with no support
+    capacitor of their own on that rail, then reference order. The result
+    depends only on the design as authored, never on capacitors this module
+    added, so repeated passes agree.
+    """
+    components = list(components)
+    capacitors = spec_rail_capacitors(components)
+    if not capacitors:
+        return {}
+    rail_returns = infer_rail_returns(components)
+    design_grounds = set().union(*(component_ground_nets(comp) for comp in components))
+
+    wanting: dict[str, list[tuple[int, ComponentDef, float, float]]] = {}
+    for index, comp in enumerate(components):
+        if not _auto_bypass_candidate(comp):
+            continue
+        for rail in {str(net) for net in comp.power_pins.values() if net and not is_ground_net(net)}:
+            window = _explicit_decoupling_window(comp, rail)
+            if window is not None:
+                wanting.setdefault(rail, []).append((index, comp, window[0], window[1]))
+
+    def _ref(comp: ComponentDef) -> str:
+        return comp.source_ref or comp.mpn or ""
+
+    allocation: dict[tuple[int, str], ComponentDef] = {}
+    ordered = sorted(enumerate(capacitors), key=lambda item: (_natural_ref_key(_ref(item[1][0])), item[0]))
+    for _order, (capacitor, rail, ground) in ordered:
+        section = (capacitor.functional_section or "").strip().casefold()
+        farads = parse_capacitance_farads(capacitor.source_value or capacitor.value) or 0.0
+        candidates = [
+            (index, part)
+            for index, part, minimum, maximum in wanting.get(rail, [])
+            if (id(part), rail) not in allocation
+            and minimum * (1 - 1e-6) <= farads <= maximum * (1 + 1e-6)
+            and decoupling_cap_returns_ok(part, rail, ground, rail_returns, design_grounds)
+        ]
+        if not candidates:
+            continue
+
+        def _preference(item: tuple[int, ComponentDef], rail: str = rail, section: str = section) -> tuple:
+            index, part = item
+            same_section = bool(section) and (part.functional_section or "").strip().casefold() == section
+            has_own = any(cap.net == rail and cap.pin != "auto" for cap in part.bypass_caps)
+            return (not same_section, has_own, _natural_ref_key(_ref(part)), index)
+
+        _index, chosen = min(candidates, key=_preference)
+        allocation[(id(chosen), rail)] = capacitor
+    return allocation
+
+
 def unresolved_decoupling_returns(components: list[ComponentDef]) -> list[tuple[ComponentDef, str, list[str]]]:
     """List (component, rail, candidate grounds) whose decoupling return is unknown.
 
     These are the rails ``auto_generate_bypass_caps`` refuses to decouple
-    instead of guessing a ground; validation reports each one.
+    instead of guessing a ground; validation reports each one. A rail whose
+    capacitor the design places itself is resolved by that capacitor.
     """
     rail_returns = infer_rail_returns(components)
     design_grounds = set().union(*(component_ground_nets(comp) for comp in components)) if components else set()
+    explicit = explicit_decoupling_allocation(components)
     unresolved: list[tuple[ComponentDef, str, list[str]]] = []
     for comp in components:
         if not _auto_bypass_candidate(comp):
             continue
         covered = {cap.net for cap in comp.bypass_caps}
         for rail in sorted({net for net in comp.power_pins.values() if net and not is_ground_net(net)}):
-            if rail in covered:
+            if rail in covered or (id(comp), rail) in explicit:
                 continue
             if decoupling_return_net(comp, rail, rail_returns, design_grounds) is None:
                 candidates = sorted(component_ground_nets(comp) or design_grounds)
@@ -1980,6 +2114,9 @@ def auto_generate_bypass_caps(components: list[ComponentDef]) -> int:
     components = list(components)
     rail_returns = infer_rail_returns(components)
     design_grounds = set().union(*(component_ground_nets(comp) for comp in components)) if components else set()
+    # Capacitors the design already places stand in, one-to-one, for the
+    # automatic capacitor of the part rail they decouple.
+    explicit = explicit_decoupling_allocation(components)
     for comp in components:
         if not _auto_bypass_candidate(comp):
             continue
@@ -2019,6 +2156,12 @@ def auto_generate_bypass_caps(components: list[ComponentDef]) -> int:
                 _withheld_bypass_trace(comp, net=net, reason=reason)
                 continue
             recommendation = selection.recommendation
+            requested = recommendation.count if recommendation is not None else 1
+            if (id(comp), net) in explicit:
+                # The designer's own capacitor is one of the requested ones.
+                requested -= 1
+                if requested <= 0:
+                    continue
             rail_return = _return_for(net, recommendation.gnd_net if recommendation else None)
             if rail_return is None:
                 if not any(cap.net == net for cap in comp.bypass_caps):
@@ -2062,7 +2205,7 @@ def auto_generate_bypass_caps(components: list[ComponentDef]) -> int:
                     net=net,
                     gnd_net=rail_return,
                     value=_format_capacitance_value(recommendation.value),
-                    count=recommendation.count,
+                    count=requested,
                     footprint=recommendation.footprint,
                     selection_policy=calculation.policy,
                     confidence=calculation.confidence,
@@ -2076,7 +2219,7 @@ def auto_generate_bypass_caps(components: list[ComponentDef]) -> int:
 
             # The central default is itself an explicit, versioned bounded
             # policy: 100nF within 10nF..1uF, never an unlabeled literal.
-            value, minimum, maximum, footprint = 100e-9, 10e-9, 1e-6, _AUTO_BYPASS_FP_HF
+            value, (minimum, maximum), footprint = _AUTO_BYPASS_VALUE_F, _AUTO_BYPASS_WINDOW_F, _AUTO_BYPASS_FP_HF
             if recommendation is not None:
                 if recommendation.value is None or recommendation.fallback_min is None:
                     _withheld_bypass_trace(comp, net=net, reason="missing_basis")
@@ -2106,7 +2249,7 @@ def auto_generate_bypass_caps(components: list[ComponentDef]) -> int:
                 net=net,
                 gnd_net=rail_return,
                 value=_format_capacitance_value(calculation.chosen_value.value),  # type: ignore[union-attr]
-                count=recommendation.count if recommendation else 1,
+                count=requested,
                 footprint=footprint,
                 selection_policy=calculation.policy,
                 confidence=calculation.confidence,
