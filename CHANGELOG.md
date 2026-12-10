@@ -29,6 +29,7 @@
 - A rail reached only through mapped power-input pins gets its KiCad power flag whatever the rail is called. An isolated ground such as `GND_ISO` with no power output on it (an isolated transceiver with an internal converter) no longer fails final KiCad ERC with `power_pin_not_driven`. A rail that a converter or regulator output drives still gets no flag.
 - `generate` with both validity gates switched off (`require_valid=False`, `readiness_gate=False`) no longer crashes with `AttributeError: 'ValidationMessage' object has no attribute 'to_dict'` when the design has a placement-readiness error. `placement_readiness.json` lists the blocking findings as intended.
 - The workflow `route` stage can be run again on the same project. The router input it exports beside the board (`<board>_autoroute.dsn`) is replaced on each run; before, the file left by any earlier attempt, including one that timed out, made the next `route` stop with "Output already exists".
+- A resistor, capacitor, inductor or ferrite bead given by `ref`, `value` and two nets is accepted under any category, not only `passives:`, and is drawn on the sheet named by its `section`. Before, validation rejected it with `missing-ic` anywhere else, so every such part of a design ended up on one `passives` sheet. Outside `passives:` the reference designator must name the part (`R`, `C`, `L`, `FB`); any other item without `ic` still fails with `missing-ic`. [Design IR schema](docs/design-ir-schema.md#bare-passives)
 
 ## [0.38.0] - 2026-11-25
 

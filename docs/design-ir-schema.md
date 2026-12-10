@@ -123,6 +123,36 @@ Parameters vary by template. See [docs/templates.md](templates.md) for per-templ
 | `speed_khz` | int | Bus speed (I2C/SPI) |
 | `bus_capacitance_pf` | float | Bus capacitance for pull-up calculation |
 
+## Bare Passives
+
+A resistor, capacitor, inductor or ferrite bead needs no `ic`. Give it a `ref`,
+a `value` and its two nets:
+
+```yaml
+analog:
+  - ref: R1
+    value: 10k
+    footprint: Resistor_SMD:R_0603_1608Metric   # optional
+    section: channel_a                          # optional
+    pin_nets_extra: {"1": SENSE_A, "2": GND}
+```
+
+- It is accepted under any category. The reference designator must name the
+  part: its letters are `R`, `C`, `L` or `FB`.
+- It is drawn on the sheet named by its `section`, next to the other blocks of
+  that section. Without `section` the category it is listed under names the
+  sheet, so an item under `passives:` stays on the `passives` sheet.
+- Without `footprint` the package comes from a size in the value text
+  (`100nF 0603`), otherwise 0402 for resistors and capacitors and 0805 for
+  inductors.
+- Under `passives:` only, the kind is also read from the footprint or the value
+  text when the designator does not name it.
+
+Any other item without `ic` or `type` is rejected with `missing-ic`, including
+an item whose designator names something else (`U7`, `RN1`) and an item with no
+`value`. A bare passive is never given an automatic decoupling capacitor of its
+own.
+
 ## DesignInterface
 
 Interfaces define connections between blocks or to the outside world.

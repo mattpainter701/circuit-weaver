@@ -566,14 +566,22 @@ def _hydrate_ir_from_components(ir: DesignIR, components: list[ComponentDef]) ->
 
 
 def _is_explicit_inferred_passive(block: DesignBlock) -> bool:
-    """Recognize only inferable standalone passives from the passives section."""
-    if block.section.strip().casefold() != "passives" or not block.ref or not block.value.strip():
+    """Recognize an inferable bare passive (``ref`` + ``value``, no ``ic``).
+
+    In any section the reference designator itself must name the passive
+    (R, C, L or FB), so a block that merely lost its ``ic`` still fails
+    closed. The ``passives`` section keeps its wider inference, which also
+    reads the kind from the footprint or the value text.
+    """
+    if not block.ref or not block.value.strip():
         return False
     footprint = str((block.part_bindings or {}).get("footprint") or "").strip()
     if not footprint:
         return False
-    from .component_db import infer_passive_component
+    from .component_db import infer_passive_component, passive_designator_kind
 
+    if block.section.strip().casefold() != "passives" and passive_designator_kind(block.ref) is None:
+        return False
     return infer_passive_component(block.ref, block.value.strip(), footprint) is not None
 
 

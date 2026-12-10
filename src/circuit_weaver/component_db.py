@@ -1489,16 +1489,25 @@ _PASSIVE_FOOTPRINT_MAP = {
 }
 
 
-def _infer_passive_type(ref: str, value: str, footprint: str) -> str | None:
-    """Infer passive type code ("C", "R", "L") from ref/value/footprint."""
+def passive_designator_kind(ref: str) -> str | None:
+    """Return "C", "R", "L" or "FB" when the designator's letters name that passive.
+
+    ``R12`` and ``C_VDD`` do; ``U1``, ``RN1`` and ``CN3`` do not.
+    """
     prefix = ""
-    for ch in ref:
+    for ch in str(ref or ""):
         if ch.isalpha():
             prefix += ch
         else:
             break
     prefix = prefix.upper()
-    if prefix in ("C", "R", "L", "FB"):
+    return prefix if prefix in ("C", "R", "L", "FB") else None
+
+
+def _infer_passive_type(ref: str, value: str, footprint: str) -> str | None:
+    """Infer passive type code ("C", "R", "L") from ref/value/footprint."""
+    prefix = passive_designator_kind(ref)
+    if prefix:
         return prefix
 
     fp = (footprint or "").lower()
@@ -1755,6 +1764,10 @@ def decoupling_cap_returns_ok(
 def _auto_bypass_candidate(comp: ComponentDef) -> bool:
     """Return whether automatic decoupling considers *comp* at all."""
     if not comp.power_pins:
+        return False
+    # A two-terminal resistor, capacitor or inductor is a support part, never
+    # a load to decouple, whichever section of the design it is filed under.
+    if len(comp.pins) <= 2 and passive_designator_kind(comp.ref_prefix):
         return False
     # Power ICs (regulators, etc.) always get decoupling regardless of pin count.
     # Other ICs need at least _AUTO_BYPASS_MIN_PINS to avoid decoupling bare passives/connectors.
