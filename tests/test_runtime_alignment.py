@@ -1,11 +1,16 @@
 """Focused contracts for runtime and skill installation alignment."""
 
 import json
+import shutil
+import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
+import pytest
+
+from circuit_weaver import drc_runner, kicad_bridge, skill_installer
 from circuit_weaver import runtime_info as runtime_info_module
-from circuit_weaver import skill_installer
 
 
 def test_runtime_info_is_json_safe_and_uses_this_interpreter() -> None:
@@ -127,19 +132,231 @@ def test_runtime_reports_native_tool_paths_without_running_probes(monkeypatch) -
         lambda: ["C:/Java/bin/java.exe", "-jar", "C:/Freerouting/freerouting.jar"],
     )
 
-    native = runtime_info_module.runtime_info()["capabilities"]["native_tools"]
+    def no_launch(*_args, **_kwargs):
+        raise AssertionError("path-only discovery must not start a process")
+
+    monkeypatch.setattr(runtime_info_module, "_source_revision", lambda: {})
+    monkeypatch.setattr(drc_runner.subprocess, "run", no_launch)
+    monkeypatch.setattr(kicad_bridge.subprocess, "run", no_launch)
+
+    native = runtime_info_module.runtime_info(probe_native=False)["capabilities"]["native_tools"]
 
     assert native["discovery"] == "path_only_no_version_probe"
+    # Unprobed is "unknown", not "no": a false here once described machines
+    # whose board stages ran fine.
     assert native["kicad_python"] == {
         "path": "C:/KiCad/python.exe",
         "candidate_source": "known_install_path",
         "found": True,
-        "pcbnew_verified": False,
+        "pcbnew_verified": None,
+        "pcbnew_probe": "not_run",
     }
-    assert native["kicad_cli"]["path"] == "C:/KiCad/kicad-cli.exe"
+    assert native["kicad_cli"] == {"path": "C:/KiCad/kicad-cli.exe", "available": True, "version": None}
     assert native["java"]["path"] == "C:/Java/bin/java.exe"
     assert native["freerouting"]["available"] is True
     assert native["freerouting"]["jar_path"] == str(Path("C:/Freerouting/freerouting.jar"))
+
+
+def _fake_native_paths(monkeypatch) -> None:
+    from circuit_weaver import autoroute
+
+    monkeypatch.setattr(
+        runtime_info_module, "_kicad_python_candidate", lambda: ("fake-kicad-python", "configured_path")
+    )
+    monkeypatch.setattr(autoroute, "_find_kicad_cli", lambda: "fake-kicad-cli")
+    monkeypatch.setattr(runtime_info_module, "_source_revision", lambda: {})
+    monkeypatch.setattr(autoroute, "_find_java", lambda: None)
+    monkeypatch.setattr(autoroute, "_find_freerouting_jar", lambda: None)
+    monkeypatch.setattr(autoroute, "_find_freerouting_command", lambda: None)
+
+
+def test_runtime_reports_the_kicad_version_and_a_real_pcbnew_import(monkeypatch) -> None:
+    _fake_native_paths(monkeypatch)
+    monkeypatch.setenv("KICAD_CONFIG_HOME", "user-kicad-settings")
+    launches = []
+
+    def run(command, **options):
+        launches.append((command, options))
+        if command[1:] == ["version"]:
+            return SimpleNamespace(returncode=0, stdout="10.0.4\n", stderr="")
+        return SimpleNamespace(returncode=0, stdout="CW_PCBNEW_READY\n", stderr="")
+
+    monkeypatch.setattr(drc_runner.subprocess, "run", run)
+    monkeypatch.setattr(kicad_bridge.subprocess, "run", run)
+
+    native = runtime_info_module.runtime_info()["capabilities"]["native_tools"]
+
+    assert native["discovery"] == "paths_with_kicad_probes"
+    assert native["kicad_cli"] == {"path": "fake-kicad-cli", "available": True, "version": "10.0.4"}
+    assert native["kicad_python"]["pcbnew_verified"] is True
+    assert native["kicad_python"]["pcbnew_probe"] == "imported"
+    version_options = next(options for command, options in launches if command[1:] == ["version"])
+    # Every probe is bounded, and KiCad's first-start settings go to a
+    # throwaway folder so a read-only report leaves the user's untouched.
+    assert all(0 < options["timeout"] <= 5 for _command, options in launches)
+    assert version_options["env"]["KICAD_CONFIG_HOME"] != "user-kicad-settings"
+    assert not Path(version_options["env"]["KICAD_CONFIG_HOME"]).exists()
+
+
+@pytest.mark.parametrize(
+    ("failure", "verified", "outcome"),
+    [
+        (SimpleNamespace(returncode=1, stdout="", stderr="ModuleNotFoundError: pcbnew"), False, "import_failed"),
+        (OSError("not an executable"), False, "launch_failed"),
+        (subprocess.TimeoutExpired("fake-kicad-python", 5), None, "timed_out"),
+        (RuntimeError("unexpected"), None, "probe_error"),
+    ],
+)
+def test_runtime_survives_failed_kicad_probes_and_says_what_happened(
+    monkeypatch, failure, verified, outcome
+) -> None:
+    _fake_native_paths(monkeypatch)
+
+    def run(_command, **_options):
+        if isinstance(failure, BaseException):
+            raise failure
+        return failure
+
+    monkeypatch.setattr(drc_runner.subprocess, "run", run)
+    monkeypatch.setattr(kicad_bridge.subprocess, "run", run)
+
+    native = runtime_info_module.runtime_info()["capabilities"]["native_tools"]
+
+    assert native["kicad_cli"] == {"path": "fake-kicad-cli", "available": True, "version": None}
+    assert native["kicad_python"]["found"] is True
+    # A probe that did not finish answers nothing; only a real failure is False.
+    assert native["kicad_python"]["pcbnew_verified"] is verified
+    assert native["kicad_python"]["pcbnew_probe"] == outcome
+
+
+def test_runtime_does_not_probe_a_kicad_it_did_not_find(monkeypatch) -> None:
+    from circuit_weaver import autoroute
+
+    _fake_native_paths(monkeypatch)
+    monkeypatch.setattr(runtime_info_module, "_kicad_python_candidate", lambda: (None, None))
+    monkeypatch.setattr(autoroute, "_find_kicad_cli", lambda: None)
+
+    def no_launch(*_args, **_kwargs):
+        raise AssertionError("nothing was discovered to probe")
+
+    monkeypatch.setattr(drc_runner.subprocess, "run", no_launch)
+    monkeypatch.setattr(kicad_bridge.subprocess, "run", no_launch)
+
+    native = runtime_info_module.runtime_info()["capabilities"]["native_tools"]
+
+    assert native["kicad_cli"] == {"path": None, "available": False, "version": None}
+    assert native["kicad_python"]["found"] is False
+    assert native["kicad_python"]["pcbnew_verified"] is None
+    assert native["kicad_python"]["pcbnew_probe"] == "not_run"
+
+
+@pytest.mark.skip_category("optional-tool")
+def test_runtime_reports_the_installed_kicad_version(kicad_cli) -> None:
+    expected = subprocess.run(
+        [kicad_cli, "version"], capture_output=True, text=True, timeout=60, check=True
+    ).stdout.strip()
+
+    native = runtime_info_module.runtime_info()["capabilities"]["native_tools"]
+
+    assert native["discovery"] == "paths_with_kicad_probes"
+    assert native["kicad_cli"]["version"] == expected.splitlines()[0]
+    assert native["kicad_python"]["pcbnew_verified"] is (
+        {"imported": True, "import_failed": False, "launch_failed": False}.get(native["kicad_python"]["pcbnew_probe"])
+    )
+
+
+def _git(repo: Path, *args: str) -> str:
+    return subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
+
+
+def _checkout(tmp_path: Path) -> tuple[Path, Path]:
+    repo = tmp_path / "checkout"
+    package = repo / "src" / "circuit_weaver"
+    package.mkdir(parents=True)
+    _git(repo, "init", "-b", "work")
+    _git(repo, "config", "user.email", "test@example.com")
+    _git(repo, "config", "user.name", "Test User")
+    _git(repo, "config", "commit.gpgsign", "false")
+    (package / "__init__.py").write_text("__version__ = '0'\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "package")
+    return repo, package
+
+
+@pytest.mark.skip_category("optional-tool")
+@pytest.mark.skipif(shutil.which("git") is None, reason="git executable is required")
+def test_source_revision_names_the_commit_branch_and_tracked_changes(tmp_path: Path, monkeypatch) -> None:
+    repo, package = _checkout(tmp_path)
+    head = _git(repo, "rev-parse", "HEAD")
+    # A hook exports its own repository; the report must describe this package's.
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "another-repository" / ".git"))
+
+    assert runtime_info_module._source_revision(package) == {
+        "source_commit": head, "source_branch": "work", "source_dirty": False,
+    }
+
+    (repo / "notes.txt").write_text("untracked\n", encoding="utf-8")
+    assert runtime_info_module._source_revision(package)["source_dirty"] is False
+
+    (package / "__init__.py").write_text("__version__ = '1'\n", encoding="utf-8")
+    assert runtime_info_module._source_revision(package) == {
+        "source_commit": head, "source_branch": "work", "source_dirty": True,
+    }
+
+    monkeypatch.delenv("GIT_DIR")
+    _git(repo, "checkout", "--detach", "--force", head)
+    assert runtime_info_module._source_revision(package) == {
+        "source_commit": head, "source_branch": None, "source_dirty": False,
+    }
+
+
+@pytest.mark.skip_category("optional-tool")
+@pytest.mark.skipif(shutil.which("git") is None, reason="git executable is required")
+def test_source_revision_is_empty_for_a_package_the_repository_does_not_track(tmp_path: Path) -> None:
+    # An installed copy inside a virtual environment that sits in some
+    # repository must not be reported as that repository's commit.
+    repo, _package = _checkout(tmp_path)
+    (repo / ".gitignore").write_text(".venv/\n", encoding="utf-8")
+    installed = repo / ".venv" / "site-packages" / "circuit_weaver"
+    installed.mkdir(parents=True)
+    (installed / "__init__.py").write_text("__version__ = '0'\n", encoding="utf-8")
+
+    assert runtime_info_module._source_revision(installed) == {
+        "source_commit": None, "source_branch": None, "source_dirty": None,
+    }
+
+
+def test_source_revision_is_empty_without_git_and_never_raises(tmp_path: Path, monkeypatch) -> None:
+    package = tmp_path / "checkout" / "src" / "circuit_weaver"
+    package.mkdir(parents=True)
+    (tmp_path / "checkout" / ".git").mkdir()
+    empty = {"source_commit": None, "source_branch": None, "source_dirty": None}
+
+    monkeypatch.setattr(runtime_info_module.shutil, "which", lambda _name: None)
+    assert runtime_info_module._source_revision(package) == empty
+
+    monkeypatch.setattr(runtime_info_module.shutil, "which", lambda name: name)
+
+    def broken(*_args, **_kwargs):
+        raise OSError("git cannot start")
+
+    monkeypatch.setattr(runtime_info_module.subprocess, "run", broken)
+    assert runtime_info_module._source_revision(package) == empty
+
+    def slow(command, **options):
+        raise subprocess.TimeoutExpired(command, options["timeout"])
+
+    monkeypatch.setattr(runtime_info_module.subprocess, "run", slow)
+    assert runtime_info_module._source_revision(package) == empty
+
+
+def test_runtime_info_carries_the_source_revision(monkeypatch) -> None:
+    revision = {"source_commit": "0123abc", "source_branch": "work", "source_dirty": True}
+    monkeypatch.setattr(runtime_info_module, "_source_revision", lambda: revision)
+
+    runtime = runtime_info_module.runtime_info(probe_native=False)["runtime"]
+
+    assert {key: runtime[key] for key in revision} == revision
 
 
 def test_kicad_python_discovery_does_not_call_plain_python_a_kicad_runtime(monkeypatch) -> None:

@@ -37,6 +37,7 @@ from .component_db import (
     PresentationWiringPolicy,
     component_ground_nets,
     decoupling_cap_returns_ok,
+    explicit_decoupling_allocation,
     infer_rail_returns,
     is_ground_net,
     unresolved_decoupling_returns,
@@ -566,14 +567,22 @@ def _hydrate_ir_from_components(ir: DesignIR, components: list[ComponentDef]) ->
 
 
 def _is_explicit_inferred_passive(block: DesignBlock) -> bool:
-    """Recognize only inferable standalone passives from the passives section."""
-    if block.section.strip().casefold() != "passives" or not block.ref or not block.value.strip():
+    """Recognize an inferable bare passive (``ref`` + ``value``, no ``ic``).
+
+    In any section the reference designator itself must name the passive
+    (R, C, L or FB), so a block that merely lost its ``ic`` still fails
+    closed. The ``passives`` section keeps its wider inference, which also
+    reads the kind from the footprint or the value text.
+    """
+    if not block.ref or not block.value.strip():
         return False
     footprint = str((block.part_bindings or {}).get("footprint") or "").strip()
     if not footprint:
         return False
-    from .component_db import infer_passive_component
+    from .component_db import infer_passive_component, passive_designator_kind
 
+    if block.section.strip().casefold() != "passives" and passive_designator_kind(block.ref) is None:
+        return False
     return infer_passive_component(block.ref, block.value.strip(), footprint) is not None
 
 
@@ -618,6 +627,21 @@ def _validate_block_definitions(ir: DesignIR) -> tuple[list[ValidationMessage], 
                 )
             )
         seen_refs.add(block.ref)
+
+        decoupling_choice = block.params.get("decoupling")
+        if decoupling_choice is not None and not isinstance(decoupling_choice, bool):
+            # Only a real boolean switches automatic decoupling; say so rather
+            # than leave a mistyped value silently without effect.
+            electrical.append(
+                ValidationMessage(
+                    category="electrical",
+                    code="decoupling-option",
+                    level="error",
+                    subject=block.ref or block.id,
+                    message=f"'decoupling' must be true or false, got {decoupling_choice!r}",
+                    suggestion="Write 'decoupling: false' to place this part's decoupling capacitors yourself.",
+                )
+            )
 
         if block.kind == "template":
             if not block.template_type:
@@ -871,6 +895,45 @@ def _validate_external_pullups(compiled: CompiledDesign) -> list[ValidationMessa
     return messages
 
 
+def _validate_decoupling_packages(compiled: CompiledDesign) -> list[ValidationMessage]:
+    """Warn when a package declared for automatic capacitors is not a local footprint.
+
+    The declaration is design data applied to every automatic capacitor, so a
+    mistyped name would otherwise surface only as many unplaceable parts.
+    """
+    declared = getattr(compiled.ir, "decoupling", None) or {}
+    packages = [(key, str(declared[key])) for key in ("footprint", "bulk_footprint") if declared.get(key)]
+    if not packages:
+        return []
+    try:
+        from .footprint_lib import KiCadFootprintLibrary, official_kicad_footprint_url
+
+        fp_lib = KiCadFootprintLibrary()
+    except Exception:
+        return []
+    if not fp_lib.roots:
+        return []
+    messages: list[ValidationMessage] = []
+    for key, footprint in packages:
+        if fp_lib.footprint_exists(qualify_footprint(footprint)):
+            continue
+        messages.append(
+            ValidationMessage(
+                category="implementation",
+                code="footprint-library-missing",
+                level="warning",
+                subject=f"decoupling.{key}",
+                message=(
+                    f"Footprint '{footprint}' declared for automatic capacitors is not present in local KiCad "
+                    f"footprint libraries. Check the official KiCad footprint library at "
+                    f"{official_kicad_footprint_url(footprint)}"
+                ),
+                suggestion=f"Correct decoupling.{key} or remove it to use the default package.",
+            )
+        )
+    return messages
+
+
 def _validate_ground_domains(compiled: CompiledDesign) -> list[ValidationMessage]:
     """Reject parts that join two ground domains unless the spec says so.
 
@@ -967,6 +1030,29 @@ def _validate_ground_domains(compiled: CompiledDesign) -> list[ValidationMessage
                 f"from {', '.join(grounds) or 'any ground'}"
             ),
             suggestion=f"Declare the capacitor for {rail} explicitly, returning to the ground of that supply domain.",
+        ))
+
+    # Say which capacitors of the design were taken as a part's decoupling, so
+    # the one-to-one match is visible instead of a silently shorter parts list.
+    matched: dict[int, list[str]] = {}
+    for (part_id, rail), capacitor in explicit_decoupling_allocation(components).items():
+        matched.setdefault(part_id, []).append(f"{capacitor.source_ref or capacitor.mpn} on {rail}")
+    for comp in components:
+        if id(comp) not in matched:
+            continue
+        ref = comp.source_ref or comp.mpn
+        messages.append(ValidationMessage(
+            category="electrical",
+            code="decoupling-explicit",
+            level="info",
+            subject=ref,
+            message=(
+                f"Capacitors placed in the design decouple {ref}: {', '.join(sorted(matched[id(comp)]))}; "
+                "each takes the place of one automatic capacitor"
+            ),
+            suggestion=(
+                "Each design capacitor is matched to one part. A part without a match keeps its automatic capacitor."
+            ),
         ))
     return messages
 
@@ -1640,6 +1726,8 @@ def _validate_power_domain_consistency(compiled: CompiledDesign) -> list[Validat
     # the component's own ground for that rail (never to another domain).
     rail_returns = infer_rail_returns(compiled.components)
     design_grounds = set().union(*(component_ground_nets(comp) for comp in compiled.components))
+    # A capacitor the design places itself counts for the part it is matched to.
+    explicit_caps = explicit_decoupling_allocation(compiled.components)
     for comp in compiled.components:
         if comp.ref_prefix.upper() != "U":
             continue
@@ -1647,7 +1735,7 @@ def _validate_power_domain_consistency(compiled: CompiledDesign) -> list[Validat
         for req in comp.power_reqs:
             voltage = _power_number(req, "v_nominal", "voltage")
             if req.net and not is_ground_net(req.net):
-                if not any(
+                if (id(comp), req.net) not in explicit_caps and not any(
                     bc.net == req.net
                     and decoupling_cap_returns_ok(comp, req.net, bc.gnd_net, rail_returns, design_grounds)
                     for bc in comp.bypass_caps
@@ -1970,6 +2058,7 @@ def validate_design(
     structural, implementation = _validate_component_resolution(compiled)
     categories["structural"].extend(structural)
     categories["implementation"].extend(implementation)
+    categories["implementation"].extend(_validate_decoupling_packages(compiled))
     categories["structural"].extend(_validate_shared_net_interfaces(compiled))
     categories["electrical"].extend(_validate_required_support(compiled))
     categories["electrical"].extend(_validate_power_domains(compiled))
@@ -2030,9 +2119,14 @@ def validate_design(
     # Sprint 41 — placement-readiness gate. Re-categorize validator
     # findings that block PCB placement into a hard-error category,
     # and append orphan-interface detections derived from the IR.
-    from .placement_readiness import placement_readiness_issues
+    from .placement_readiness import ground_domain_placement_issues, placement_readiness_issues
 
-    for issue in placement_readiness_issues(validator_results, compiled.ir, compiled.components):
+    # The ground-domain finding is a warning: it never blocks, but a design
+    # with isolated sections must not read as placement-ready without it.
+    for issue in (
+        *placement_readiness_issues(validator_results, compiled.ir, compiled.components),
+        *ground_domain_placement_issues(compiled.ir, compiled.components),
+    ):
         categories["placement_readiness"].append(
             ValidationMessage(
                 category="placement_readiness",
@@ -3034,7 +3128,8 @@ def _generate_artifacts_in_place(
     }
     placement_ready_payload = {
         "ready": pr_summary["errors"] == 0,
-        "blocking": [m.to_dict() for m in pr_category if m.level == "error"],
+        "blocking": [asdict(m) for m in pr_category if m.level == "error"],
+        "warnings": [asdict(m) for m in pr_category if m.level == "warning"],
         "auto_repaired": repair_actions,
         "summary": pr_summary,
     }
@@ -3066,6 +3161,7 @@ def _generate_artifacts_in_place(
             config=PlacementConfig(strategy="balanced", iterations=2000, seed=0),
             constraints=list(getattr(compiled.ir, "pcb_constraints", []) or []),
             assembly_manifest=assembly_manifest,
+            ground_bridges=list(getattr(compiled.ir, "ground_bridges", []) or []),
         )
         result["placement_review"] = placement_review
         generated_paths = list(placement_review.get("generated_artifact_paths", {}).values())
@@ -3410,6 +3506,15 @@ class KiCadVerificationError(ValueError):
     def __init__(self, message: str, *, erc: dict[str, Any]):
         super().__init__(message)
         self.erc = erc
+        self.rejected_schematic = ""
+
+    def keep_rejected_schematic(self, relative: str) -> None:
+        """Record where, relative to the output directory, the rejected root schematic was kept."""
+        self.rejected_schematic = relative
+        self.erc["rejected_schematic"] = relative
+        self.args = (
+            f"{self.args[0]}. The rejected schematic is kept for inspection at {relative}; it is not design output.",
+        )
 
 
 def _erc_report_payload(erc: dict[str, Any], output_dir: Path) -> dict[str, Any]:
@@ -3439,6 +3544,106 @@ def _erc_error_digest(erc: dict[str, Any], limit: int = 3) -> str:
     if len(ordered) > limit:
         parts.append(f"+{len(ordered) - limit} more type(s)")
     return ", ".join(parts)
+
+
+# The schematic set KiCad rejected is kept under the reserved state folder:
+# publication never owns or publishes anything there, and project discovery,
+# inventory and workflow inputs do not read it, so it cannot pass for output.
+REJECTED_OUTPUT_DIR = Path(".circuit-weaver") / "rejected"
+_REJECTED_NOTICE_FILENAME = "REJECTED.txt"
+_REJECTED_SCHEMATIC_SUFFIXES = frozenset({".kicad_sch", ".kicad_pro", ".kicad_sym"})
+_REJECTED_SCHEMATIC_NAMES = frozenset({"sym-lib-table"})
+_REJECTED_NOTICE = (
+    "Final KiCad ERC rejected this schematic. Circuit Weaver did not publish it and it is not design output.\n"
+    "\n"
+    "Open {root} in KiCad and run the electrical rules checker to see the markers listed in\n"
+    "{report} in the output directory. Do not build, order or hand off from these files.\n"
+    "The next generate run replaces or removes this folder.\n"
+)
+
+
+def _rejected_output_dir(output_dir: Path) -> Path | None:
+    """Return the folder for a rejected schematic set, or None when it is not safely ours."""
+    state_dir = output_dir / REJECTED_OUTPUT_DIR.parent
+    target = output_dir / REJECTED_OUTPUT_DIR
+    try:
+        if state_dir.is_symlink() or target.is_symlink():
+            return None
+        if (state_dir.exists() and not state_dir.is_dir()) or (target.exists() and not target.is_dir()):
+            return None
+        target.resolve(strict=False).relative_to(output_dir.resolve(strict=False))
+        # Only a folder this module wrote (or an empty one) may be replaced.
+        if target.is_dir() and any(target.iterdir()) and not (target / _REJECTED_NOTICE_FILENAME).is_file():
+            return None
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return target
+
+
+def _discard_rejected_schematics(output_dir: Path) -> bool:
+    """Remove an earlier rejected set; False when the folder cannot be safely reused."""
+    target = _rejected_output_dir(output_dir)
+    if target is None:
+        _logger.warning(
+            "Leaving %s untouched: it is not a Circuit Weaver rejected-schematic folder", REJECTED_OUTPUT_DIR
+        )
+        return False
+    try:
+        if target.exists():
+            shutil.rmtree(target)
+        if target.parent.is_dir() and not any(target.parent.iterdir()):
+            target.parent.rmdir()
+    except OSError as exc:
+        _logger.warning("Could not remove the earlier rejected schematic in %s: %s", target, exc)
+        return False
+    return True
+
+
+def _retain_rejected_schematics(staging_dir: Path, output_dir: Path, error: BaseException) -> None:
+    """Keep the schematic final KiCad ERC rejected, apart from accepted output.
+
+    Failing closed removes the schematic from the output directory, which left
+    nothing to open in KiCad. A rejected set from an earlier run never
+    survives: it is replaced by this run's, or removed when this run failed
+    for another reason. Never raises; the generation error stays the error.
+    """
+    try:
+        reusable = _discard_rejected_schematics(output_dir)
+        if not reusable or not isinstance(error, KiCadVerificationError):
+            return
+        target = output_dir / REJECTED_OUTPUT_DIR
+        root_relative = str(error.erc.get("schematic") or "")
+        try:
+            for source in sorted(staging_dir.rglob("*")):
+                relative = source.relative_to(staging_dir)
+                if ".circuit-weaver" in relative.parts or source.is_symlink() or not source.is_file():
+                    continue
+                if (
+                    source.suffix.casefold() not in _REJECTED_SCHEMATIC_SUFFIXES
+                    and source.name not in _REJECTED_SCHEMATIC_NAMES
+                ):
+                    continue
+                destination = target / relative
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source, destination)
+            if not root_relative or not (target / root_relative).is_file():
+                raise OSError("the rejected root schematic was not found in staging")
+            (target / _REJECTED_NOTICE_FILENAME).write_text(
+                _REJECTED_NOTICE.format(root=Path(root_relative).name, report=ERC_REPORT_FILENAME),
+                encoding="utf-8",
+                newline="",
+            )
+        except OSError as exc:
+            # A partial set would be worse than none: it would not open as rejected.
+            shutil.rmtree(target, ignore_errors=True)
+            _logger.warning("Could not keep the rejected schematic in %s: %s", target, exc)
+            return
+        error.keep_rejected_schematic((REJECTED_OUTPUT_DIR / root_relative).as_posix())
+        staged_report = staging_dir / ERC_REPORT_FILENAME
+        if staged_report.is_file() and not staged_report.is_symlink():
+            staged_report.write_text(json.dumps(error.erc, indent=2) + "\n", encoding="utf-8", newline="")
+    except Exception as exc:  # Diagnostics must never replace the generation error.
+        _logger.warning("Could not keep the rejected schematic for %s: %s", output_dir, exc)
 
 
 def _retain_failed_generation_logs(staging_dir: Path, output_dir: Path) -> None:
@@ -3755,8 +3960,11 @@ def _generate_artifacts_transaction_locked(
         stale_erc = output_path / ERC_REPORT_FILENAME
         if stale_erc.is_file() and not stale_erc.is_symlink():
             stale_erc.unlink(missing_ok=True)
+        _discard_rejected_schematics(output_path)
         return result
-    except BaseException:
+    except BaseException as exc:
+        # Before the report is retained: it then names the kept schematic.
+        _retain_rejected_schematics(staging_path, output_path, exc)
         _retain_failed_generation_logs(staging_path, output_path)
         raise
     finally:
@@ -5173,6 +5381,8 @@ def _main_dispatch(args, log_workflow_step):  # noqa: C901  # large CLI dispatch
             if isinstance(erc, dict):
                 payload["erc"] = erc
                 payload["erc_report"] = str(Path(args.output) / ERC_REPORT_FILENAME)
+                if erc.get("rejected_schematic"):
+                    payload["rejected_schematic"] = str(Path(args.output) / str(erc["rejected_schematic"]))
             _print_json(payload)
             raise SystemExit(2) from None
         if auto_source and "auto_source_summary" in result:

@@ -8,7 +8,10 @@ import importlib.util
 import json
 import os
 import shutil
+import subprocess
 import sys
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from importlib import metadata
 from pathlib import Path
 from typing import Any
@@ -20,6 +23,21 @@ except ImportError:  # Python 3.10
         import tomli as tomllib  # type: ignore[no-redef]
     except ImportError:
         tomllib = None  # type: ignore[assignment,misc]
+
+
+# Long enough for a cold KiCad start, short enough to keep the report quick.
+_PROBE_TIMEOUT_SECONDS = 5.0
+_GIT_LOCATION_VARIABLES = frozenset(
+    {
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_NAMESPACE",
+        "GIT_PREFIX",
+    }
+)
 
 
 def _sha256(path: Path) -> str | None:
@@ -46,6 +64,68 @@ def _distribution_version() -> str | None:
         return metadata.version("circuit-weaver")
     except metadata.PackageNotFoundError:
         return None
+
+
+def _git_output(directory: Path, *arguments: str) -> str | None:
+    """Run one read-only git query; None when git is absent, slow or refuses."""
+    git = shutil.which("git")
+    if not git:
+        return None
+    # A hook or wrapper may export another repository's location.
+    environment = {key: value for key, value in os.environ.items() if key not in _GIT_LOCATION_VARIABLES}
+    try:
+        result = subprocess.run(
+            [git, "--no-optional-locks", "-C", str(directory), *arguments],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=_PROBE_TIMEOUT_SECONDS,
+            check=False,
+            env=environment,
+        )
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+    return result.stdout if result.returncode == 0 else None
+
+
+def _source_revision(package_dir: Path | None = None) -> dict[str, Any]:
+    """Name the git commit this package is running from.
+
+    Every value is None unless the package files are tracked by a git
+    checkout, so an installed wheel, or a virtual environment that merely sits
+    inside some other repository, never borrows a commit that is not its own.
+    """
+    revision: dict[str, Any] = {"source_commit": None, "source_branch": None, "source_dirty": None}
+    package_dir = Path(__file__).resolve().parent if package_dir is None else Path(package_dir)
+    try:
+        in_work_tree = any((parent / ".git").exists() for parent in (package_dir, *package_dir.parents))
+    except OSError:
+        return revision
+    if not in_work_tree:
+        return revision
+    if _git_output(package_dir, "ls-files", "--error-unmatch", "--", "__init__.py") is None:
+        return revision
+    status = _git_output(package_dir, "status", "--porcelain=v2", "--branch", "--untracked-files=no")
+    if status is None:
+        # Too slow or unsupported: the commit alone is still worth reporting.
+        commit = (_git_output(package_dir, "rev-parse", "--verify", "HEAD") or "").strip()
+        revision["source_commit"] = commit or None
+        return revision
+    dirty = False
+    for line in status.splitlines():
+        if line.startswith("# branch.oid "):
+            commit = line.removeprefix("# branch.oid ").strip()
+            revision["source_commit"] = None if commit == "(initial)" else commit
+        elif line.startswith("# branch.head "):
+            branch = line.removeprefix("# branch.head ").strip()
+            revision["source_branch"] = None if branch == "(detached)" else branch
+        elif line and not line.startswith("#"):
+            dirty = True
+    if revision["source_commit"] is not None:
+        revision["source_dirty"] = dirty
+    return revision
 
 
 def _kicad_python_candidate() -> tuple[str | None, str | None]:
@@ -79,8 +159,55 @@ def _kicad_python_candidate() -> tuple[str | None, str | None]:
     return None, None
 
 
-def _native_tools() -> dict[str, Any]:
-    """Discover optional native tool paths without invoking any executable."""
+def _kicad_cli_version(kicad_cli: str | None) -> str | None:
+    """Ask the discovered CLI for its version; None when it cannot be asked.
+
+    KiCad writes default settings on its first start. The probe gets a
+    throwaway settings folder so a read-only report leaves the user's alone.
+    """
+    if not kicad_cli:
+        return None
+    from .drc_runner import _kicad_cli_version as ask
+
+    try:
+        with tempfile.TemporaryDirectory(prefix="cw-runtime-info-", ignore_cleanup_errors=True) as settings:
+            text = ask(
+                Path(kicad_cli),
+                _PROBE_TIMEOUT_SECONDS,
+                env={**os.environ, "KICAD_CONFIG_HOME": settings},
+            )
+    except Exception:  # A diagnostic report must survive any probe failure.
+        return None
+    lines = (text or "").strip().splitlines()
+    return (lines[0].strip()[:200] or None) if lines else None
+
+
+def _pcbnew_probe(kicad_python: str | None) -> tuple[bool | None, str]:
+    """Import pcbnew in the reported interpreter; (verdict, outcome), never raising.
+
+    The verdict is None when nothing answered the question: no interpreter was
+    found, or the probe did not finish. False always means a real failure.
+    """
+    if not kicad_python:
+        return None, "not_run"
+    from .kicad_bridge import _pcbnew_import_outcome
+
+    try:
+        outcome = _pcbnew_import_outcome(kicad_python, _PROBE_TIMEOUT_SECONDS)
+    except Exception:  # A diagnostic report must survive any probe failure.
+        return None, "probe_error"
+    if outcome == "timed_out":
+        return None, outcome
+    return outcome == "imported", outcome
+
+
+def _native_tools(*, probe: bool = False) -> dict[str, Any]:
+    """Discover optional native tools.
+
+    Paths come from the filesystem alone. With ``probe`` the discovered KiCad
+    is also asked for its version and whether its Python imports pcbnew; each
+    probe is time-limited and a failure is reported, never raised.
+    """
     from .autoroute import _find_freerouting_command, _find_freerouting_jar, _find_java, _find_kicad_cli
 
     kicad_python, kicad_python_source = _kicad_python_candidate()
@@ -88,15 +215,28 @@ def _native_tools() -> dict[str, Any]:
     java = _find_java()
     freerouting_command = _find_freerouting_command()
     freerouting_jar = _find_freerouting_jar()
+    kicad_cli_version: str | None = None
+    pcbnew_verified, pcbnew_probe = None, "not_run"
+    if probe:
+        # The two KiCad starts are independent; overlapping them keeps the report quick.
+        with ThreadPoolExecutor(max_workers=1) as background:
+            version_job = background.submit(_kicad_cli_version, kicad_cli)
+            pcbnew_verified, pcbnew_probe = _pcbnew_probe(kicad_python)
+            kicad_cli_version = version_job.result()
     return {
-        "discovery": "path_only_no_version_probe",
+        "discovery": "paths_with_kicad_probes" if probe else "path_only_no_version_probe",
         "kicad_python": {
             "path": kicad_python,
             "candidate_source": kicad_python_source if kicad_python else None,
             "found": kicad_python is not None,
-            "pcbnew_verified": False,
+            "pcbnew_verified": pcbnew_verified,
+            "pcbnew_probe": pcbnew_probe,
         },
-        "kicad_cli": {"path": kicad_cli, "available": kicad_cli is not None},
+        "kicad_cli": {
+            "path": kicad_cli,
+            "available": kicad_cli is not None,
+            "version": kicad_cli_version,
+        },
         "java": {"path": java, "available": java is not None},
         "freerouting": {
             "command": freerouting_command,
@@ -322,11 +462,15 @@ def issue_draft() -> dict[str, Any]:
     }
 
 
-def runtime_info(*, audit_external: bool = False) -> dict[str, Any]:
+def runtime_info(*, audit_external: bool = False, probe_native: bool = True) -> dict[str, Any]:
     """Return JSON-safe runtime, capability, skill provenance, and MCP details.
 
     ``audit_external`` enables read-only inspection of known JSON MCP client
     configs. It never changes those files and excludes environment variables.
+
+    ``probe_native`` asks the discovered KiCad for its version and whether its
+    Python imports pcbnew. Pass False to report paths only, without starting
+    KiCad.
     """
     from . import __version__
 
@@ -347,6 +491,7 @@ def runtime_info(*, audit_external: bool = False) -> dict[str, Any]:
             "distribution_version": distribution_version,
             "version_alignment": version_alignment,
             "import_path": str(Path(__file__).resolve()),
+            **_source_revision(),
             "cli_command": [str(Path(sys.executable).resolve()), "-m", "circuit_weaver"],
             "path_cli_executable": shutil.which("circuit-weaver"),
             "python_executable": str(Path(sys.executable).resolve()),
@@ -356,7 +501,7 @@ def runtime_info(*, audit_external: bool = False) -> dict[str, Any]:
             "mcp": mcp_available,
             "mcp_transport": ["stdio", "sse"] if mcp_available else [],
             "mcp_tools": _mcp_tool_capabilities() if mcp_available else [],
-            "native_tools": _native_tools(),
+            "native_tools": _native_tools(probe=probe_native),
         },
         "skills": _skill_installations(),
         "mcp": {

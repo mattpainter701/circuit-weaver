@@ -4,7 +4,7 @@ Start with the first failed step. Save the command, exit code, expected artifact
 
 | Where the failure occurred | What to inspect locally |
 | --- | --- |
-| Installation or tool discovery | Run `python -m circuit_weaver --version`. On a checkout with lifecycle commands, `runtime-info --json` shows the actual interpreter and installed skill paths. A discovered tool still needs a successful native invocation. |
+| Installation or tool discovery | Run `python -m circuit_weaver --version`. On a checkout with lifecycle commands, `runtime-info --json` shows the actual interpreter, installed skill paths, the source commit of a git checkout, the KiCad version and whether KiCad's Python imports `pcbnew`. A discovered tool still needs a successful native invocation. |
 | Stopped or interrupted design | Run `circuit-weaver workflow status ./sensor --json` for checkpointed work. Inspect `circuit-weaver log-status ./sensor` and `circuit-weaver log-view ./sensor` for project history. Copy the first actionable diagnostic. |
 | Validation or native-tool failure | Keep stdout and stderr separate. Record the failing stage, finding code, exit status and tool version. Reduce private input to a public sample or a small synthetic design. Repeat the same step after the fix. |
 

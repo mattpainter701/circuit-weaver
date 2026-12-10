@@ -341,8 +341,10 @@
   },
   "USB_C_SIMPLE": {
     "topology": "usb_c_connector",
-    "description": "USB Type-C Receptacle 6-Pin (USB 2.0 Only)",
-    "footprint": "USB_C_Receptacle_USB2Only",
+    "description": "USB Type-C Receptacle 16-Pin USB 2.0 Through-Hole (GCT USB4085)",
+    "manufacturer": "GCT",
+    "datasheet_url": "https://gct.co/Files/Drawings/USB4085.pdf",
+    "footprint": "Connector_USB:USB_C_Receptacle_GCT_USB4085",
     "pins": [
       {
         "number": "A1",
@@ -364,36 +366,109 @@
       },
       {
         "number": "A6",
-        "name": "DP",
+        "name": "DP1",
         "type": "bidirectional",
         "side": "R"
       },
       {
         "number": "A7",
-        "name": "DN",
+        "name": "DN1",
         "type": "bidirectional",
         "side": "R"
+      },
+      {
+        "number": "A8",
+        "name": "SBU1",
+        "type": "bidirectional",
+        "side": "R"
+      },
+      {
+        "number": "A9",
+        "name": "VBUS",
+        "type": "power_in",
+        "side": "T"
+      },
+      {
+        "number": "A12",
+        "name": "GND",
+        "type": "power_in",
+        "side": "B"
+      },
+      {
+        "number": "B1",
+        "name": "GND",
+        "type": "power_in",
+        "side": "B"
+      },
+      {
+        "number": "B4",
+        "name": "VBUS",
+        "type": "power_in",
+        "side": "T"
       },
       {
         "number": "B5",
         "name": "CC2",
         "type": "bidirectional",
         "side": "L"
+      },
+      {
+        "number": "B6",
+        "name": "DP2",
+        "type": "bidirectional",
+        "side": "R"
+      },
+      {
+        "number": "B7",
+        "name": "DN2",
+        "type": "bidirectional",
+        "side": "R"
+      },
+      {
+        "number": "B8",
+        "name": "SBU2",
+        "type": "bidirectional",
+        "side": "R"
+      },
+      {
+        "number": "B9",
+        "name": "VBUS",
+        "type": "power_in",
+        "side": "T"
+      },
+      {
+        "number": "B12",
+        "name": "GND",
+        "type": "power_in",
+        "side": "B"
+      },
+      {
+        "number": "SH",
+        "name": "SHIELD",
+        "type": "passive",
+        "side": "B"
       }
     ],
     "pin_vbus": [
-      "A4"
+      "A4",
+      "A9",
+      "B4",
+      "B9"
     ],
     "pin_gnd": [
-      "A1"
+      "A1",
+      "A12",
+      "B1",
+      "B12"
     ],
     "pin_cc1": "A5",
     "pin_cc2": "B5",
     "pin_dp1": "A6",
     "pin_dn1": "A7",
-    "pin_dp2": null,
-    "pin_dn2": null,
-    "pin_sbu1": null,
-    "pin_sbu2": null
+    "pin_dp2": "B6",
+    "pin_dn2": "B7",
+    "pin_sbu1": "A8",
+    "pin_sbu2": "B8",
+    "pin_shield": "SH"
   }
 }

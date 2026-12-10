@@ -333,7 +333,7 @@ Barrel jack, pin header, or JST connector with optional decoupling
 | `positive_net` | string |  | VIN | Positive/power net name (power connectors) |
 | `negative_net` | string |  | GND | Negative/ground net name (power connectors) |
 | `signal_nets` | string |  |  | Comma-separated net names for signal pins (generic connectors) |
-| `decoupling` | boolean |  | True | Add input decoupling capacitor (power connectors) |
+| `decoupling` | boolean |  | True | Add input decoupling capacitor (power connectors); false also switches off automatic decoupling for the connector |
 
 ### Example
 

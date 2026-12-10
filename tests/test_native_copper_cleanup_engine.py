@@ -1,10 +1,18 @@
 """Focused geometry and native-board tests for removal-only copper cleanup."""
 from __future__ import annotations
 
+import os
+import subprocess
+from pathlib import Path
+
 import pytest
 
+import circuit_weaver
 from circuit_weaver._native_copper_cleanup import _limits_from_baseline
 from circuit_weaver._native_copper_graph import CopperGraph, node_key, segment_intersections
+from circuit_weaver.kicad_bridge import find_kicad_python
+
+SCENARIOS = Path(__file__).parent / "fixtures" / "native_copper_cleanup_scenarios.py"
 
 
 def test_geometry_splits_crossings_t_junctions_and_overlaps():
@@ -22,22 +30,7 @@ def test_protected_baseline_cap_does_not_preadd_geometry_tolerance():
 
 @pytest.mark.skip_category("optional-tool")
 def test_native_cleanup_refuses_selected_net_without_native_pads():
-    pcbnew = _native_pcbnew()
-    from circuit_weaver._native_copper_cleanup import cleanup
-
-    board = pcbnew.BOARD()
-    target = _add_net(pcbnew, board, "TARGET")
-    _add_fp(pcbnew, board, "J1", [("1", 1.0, target), ("2", 5.0, target)])
-    _add_track(pcbnew, board, target, (0.0, 0.0), (6.0, 0.0))
-    before = {_uuid(item) for item in board.GetTracks()}
-
-    report = cleanup(board, pcbnew, ["MISSING"], [
-        {"from_ref": "J1", "from_pad": "1", "to_ref": "J1", "to_pad": "2"},
-    ])
-
-    assert report["status"] == "refused"
-    assert report["reason"] == "every selected net must have at least one native footprint pad"
-    assert {_uuid(item) for item in board.GetTracks()} == before
+    _run_native_scenario("refuses_selected_net_without_native_pads")
 
 
 def test_shortest_path_equal_cost_pad_and_coordinate_nodes_has_stable_tiebreak():
@@ -57,83 +50,28 @@ def test_shortest_path_equal_cost_pad_and_coordinate_nodes_has_stable_tiebreak()
     assert route["path"][0] == pad
 
 
-def _native_pcbnew():
-    return pytest.importorskip("pcbnew", reason="requires the KiCad native Python runtime")
+def _run_native_scenario(name: str) -> None:
+    """Run one pcbnew scenario in the KiCad Python the runtime discovers.
 
-
-def _point(pcbnew, x, y):
-    return pcbnew.VECTOR2I(pcbnew.FromMM(x), pcbnew.FromMM(y))
-
-
-def _add_net(pcbnew, board, name):
-    net = pcbnew.NETINFO_ITEM(board, name)
-    board.Add(net)
-    return net
-
-
-def _add_fp(pcbnew, board, reference, pad_specs):
-    fp = pcbnew.FOOTPRINT(board)
-    fp.SetReference(reference)
-    board.Add(fp)
-    layer_set = pcbnew.LSET()
-    layer_set.AddLayer(pcbnew.F_Cu)
-    for number, x, net in pad_specs:
-        pad = pcbnew.PAD(fp)
-        pad.SetNumber(str(number))
-        pad.SetSize(_point(pcbnew, 1.0, 1.0))
-        pad.SetShape(pcbnew.PAD_SHAPE_RECT)
-        pad.SetPosition(_point(pcbnew, x, 0))
-        pad.SetLayerSet(layer_set)
-        pad.SetNet(net)
-        fp.Add(pad)
-    return fp
-
-
-def _add_track(pcbnew, board, net, start, end, *, locked=False):
-    track = pcbnew.PCB_TRACK(board)
-    track.SetStart(_point(pcbnew, *start))
-    track.SetEnd(_point(pcbnew, *end))
-    track.SetWidth(pcbnew.FromMM(0.2))
-    track.SetLayer(pcbnew.F_Cu)
-    track.SetNet(net)
-    if locked:
-        track.SetLocked(True)
-    board.Add(track)
-    return track
+    Importing pcbnew into the pytest process only works when pytest itself
+    runs under KiCad's interpreter, so these tests used to skip on every host
+    where KiCad ships its own Python, whatever CIRCUIT_WEAVER_KICAD_PYTHON said.
+    """
+    native_python = find_kicad_python()
+    if not native_python:
+        reason = "Native copper cleanup engine requires KiCad pcbnew Python"
+        if os.getenv("CW_REQUIRE_NATIVE_PCB_TESTS") == "1":
+            pytest.fail(reason)
+        pytest.skip(reason)
+    package = Path(circuit_weaver.__file__).resolve().parent
+    completed = subprocess.run(
+        [native_python, str(SCENARIOS), str(package), name],
+        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120, check=False,
+    )
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    assert f"CW_SCENARIO_OK={name}" in completed.stdout, completed.stdout + completed.stderr
 
 
 @pytest.mark.skip_category("optional-tool")
 def test_native_cleanup_removes_duplicate_and_preserves_unselected_locked_copper():
-    pcbnew = _native_pcbnew()
-    from circuit_weaver._native_copper_cleanup import cleanup
-
-    board = pcbnew.BOARD()
-    target = _add_net(pcbnew, board, "TARGET")
-    other = _add_net(pcbnew, board, "OTHER")
-    _add_fp(pcbnew, board, "J1", [("1", 1.0, target), ("2", 5.0, target)])
-    _add_fp(pcbnew, board, "J2", [("1", 1.0, other), ("2", 5.0, other)])
-    first = _add_track(pcbnew, board, target, (0.0, 0.0), (6.0, 0.0), locked=True)
-    duplicate = _add_track(pcbnew, board, target, (0.0, 0.0), (6.0, 0.0))
-    untouched = _add_track(pcbnew, board, other, (0.0, 0.0), (6.0, 0.0))
-
-    report = cleanup(board, pcbnew, ["TARGET"], [
-        {"from_ref": "J1", "from_pad": "1", "to_ref": "J1", "to_pad": "2"},
-        {"from_ref": "J2", "from_pad": "1", "to_ref": "J2", "to_pad": "2"},
-    ])
-
-    remaining = {_uuid(item) for item in board.GetTracks()}
-    assert _uuid(duplicate) in report["removed_uuids"]
-    assert _uuid(first) in remaining and _uuid(untouched) in remaining
-    assert report["all_pads_connected"] is True
-    assert report["protected_paths_preserved"] is True
-    assert all(row["status"] == "connected" for row in report["protected_connections"])
-    assert report["unselected_copper_preserved"] is True
-    assert report["output_copper_is_subset"] is True
-    assert report["locked_copper_preserved"] is True
-
-
-def _uuid(item):
-    try:
-        return str(item.m_Uuid.AsString())
-    except AttributeError:
-        return str(item.GetUuid().AsString())
+    _run_native_scenario("removes_duplicate_and_preserves_unselected_locked_copper")

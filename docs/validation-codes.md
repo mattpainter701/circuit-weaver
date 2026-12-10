@@ -26,6 +26,10 @@ Three validation categories are **hard-gated** at generation time — `generate_
 - `unverified-pinout` — a stub-pinout IC lacks an explicit pin_map / `pinout_verified: true`.
 - `orphan-interface` — **new Sprint 41** — a block declared an interface whose net no other block consumes.
 
+The category also carries one **warning**, which never blocks generation or placement:
+
+- `ground-domains-not-separated` — the design has more than one [ground domain](#ground-domains) after `ground_bridges` merging. Automatic placement does not keep ground domains apart and the design cannot yet declare a clearance between them, so parts of different domains can be placed side by side. See [ground domains in placement](#ground-domains-in-placement).
+
 `--no-require-valid` still bypasses **soft** electrical warnings: crystal-load tolerance, rc/lc-filter cutoff hints, cap-voltage derating hints, power-budget definition gaps, thermal margin warnings, signal-integrity termination hints.
 
 ## Check Categories
@@ -68,6 +72,21 @@ Three validation categories are **hard-gated** at generation time — `generate_
 
 **Fix:** Add a 100 nF ceramic capacitor (C0G or X7R) close to each VCC/GND pair. Bulk caps (10–100 µF) for regulators.
 
+**Capacitors placed in the design.** Circuit Weaver adds one decoupling capacitor per supply rail of each part that declares supply pins (`power_pins`, in a spec `power_pins_extra`). A capacitor the design already places takes the place of that automatic capacitor, so the rail does not get two:
+
+- The capacitor is a two-terminal `C` part of the design, connected between the net of the part's supply pin and the part's own ground for that rail. A capacitor on another net or to another ground domain does not count.
+- Its capacitance is one the automatic pass would accept on that rail: 10 nF to 1 µF by default, the declared bounds when the part data recommends a range, exactly the recommended value when the part data cites a datasheet value. A 10 µF bulk capacitor on the rail is not a decoupling capacitor for any one part.
+- The match is one-to-one. Each capacitor serves one part, and each rail of a part takes one capacitor. One capacitor on a rail shared by five parts covers one of them; the other four still get an automatic capacitor. Spare capacitors change nothing.
+- Each capacitor, in reference order (`C2` before `C10`), goes to the first part not yet served in this order: a part in the capacitor's own `section`, a part with no capacitor of its own on that rail from its catalog entry or template, then reference order.
+- When the part data recommends several capacitors on a rail, a design capacitor counts as one of them and the rest are still added.
+- The bulk capacitor added to a part with three or more supply rails is separate and is still added.
+
+`decoupling-explicit` (info) names, per part, the design capacitors that were matched to it.
+
+**Switching automatic decoupling off.** `decoupling: false` on a block, or at the top level of the design, stops the automatic capacitors for that part (see [design IR schema](design-ir-schema.md#switching-it-off-decoupling-false)). The check still runs for such a part, and more strictly: a supply pin is covered only by the part's own catalog or template capacitor, or by a design capacitor matched to that part under the one-to-one rule above. A capacitor shared with other parts on the rail does not pass all of them, and a part that is switched off is matched before the others. `decoupling-option` (error) reports a block whose `decoupling` value is not `true` or `false`.
+
+**Package.** Automatic capacitors are 0402 (decoupling) and 0805 (bulk) unless the design names other packages under `decoupling.footprint` and `decoupling.bulk_footprint` (see [design IR schema](design-ir-schema.md#package-of-automatic-capacitors)).
+
 ---
 
 ### ground-domains
@@ -78,11 +97,29 @@ Automatic decoupling uses the same rule: each capacitor returns to the ground pi
 
 **Sub-codes:**
 - `ground-domain-bridge` — a part joins two ground domains. **Error** when Circuit Weaver added the part (support capacitor or strap); **warning** when the design spec placed it.
-- `decoupling-return-unresolved` — warning: no capacitor was added for a rail because its return ground is ambiguous.
+- `decoupling-return-unresolved` — warning: no capacitor was added for a rail because its return ground is ambiguous. A capacitor placed in the design from that rail to one of the part's grounds resolves it (see [decoupling](#decoupling)).
 - `ground-bridge-declared` — info: a join listed under `ground_bridges` (see [design IR schema](design-ir-schema.md#ground-bridges-ground_bridges)).
 - `ground-bridge-unknown-net` — error: a `ground_bridges` entry names a net no part uses.
 
 **Fix:** Return the part to the ground of its own domain, or declare the capacitor explicitly. If the join is deliberate (a net tie, a safety capacitor across a barrier), list the nets under `ground_bridges` with a reason.
+
+#### Ground domains in placement
+
+**What it checks:** Whether the design still has more than one ground domain once `ground_bridges` are merged. A part belongs to the domain of its own ground pins. A part without a ground pin takes the domain its other nets return to. A part wired to two or more domains (an isolator, an isolated converter) spans them.
+
+**Sub-code:** `ground-domains-not-separated` — **warning**, category `placement_readiness`. The message lists the domains and the parts that span them. It states that placement did not keep the domains apart and that no clearance between them is declared. It is reported in three places:
+
+| Where | Field |
+|-|-|
+| `validate` and `placement_readiness.json` | `warnings[]` and `summary.warnings`; `ready` is unaffected |
+| `placement_result.json` and `placement_review_context.json` | `review_warnings[]`, with the parts of each domain and `placed_extents` |
+| `place-pcb` and the workflow `place` stage | `placement.layout_review.ground_domains`, and its message in `layout_review.warnings` |
+
+`placed_extents.overlapping_domain_pairs` lists the domain pairs whose bounding boxes overlap on that placement. The box covers the centres of the parts wired to exactly one domain. An empty list is a measurement of one placement; it does not mean the domains were separated on purpose or that any clearance holds.
+
+A single-domain design gets no finding and none of these fields, apart from an empty `warnings` list in `placement_readiness.json`. Because it is a warning, `validate --strict` fails on a multi-domain design.
+
+**Fix:** Review the board by hand: group each domain, put the spanning parts on the boundary, and enforce the required clearance and creepage in the KiCad design rules. If the grounds are joined on purpose, declare them under `ground_bridges`. Field connectors can be pinned to an edge with a `placement` constraint ([place-pcb](cli-reference.md#place-pcb)). Domain-aware placement and a declared clearance are proposed in [ground-domain placement](proposals/placement-ground-domains.md).
 
 ---
 

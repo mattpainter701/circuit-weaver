@@ -45,11 +45,13 @@ from .component_db import (
     BUILTIN_REGISTRY,
     ComponentDef,
     ComponentRegistry,
+    DecouplingPolicy,
     PinDef,
     PowerPin,
     PowerReq,
     is_ground_net,
 )
+from .design_ir import normalize_decoupling
 from .kicad_lib import KiCadLibrary
 from .subcircuits.base import BoundaryPort, SubcircuitRegistry, get_default_registry
 
@@ -673,6 +675,35 @@ def _apply_partial_pin_overrides(item: dict, comp: ComponentDef) -> None:
             existing_port_names.add(net_name)
 
 
+def _apply_decoupling_choice(item: dict, comp: ComponentDef) -> None:
+    """Carry a block's own ``decoupling: true|false`` onto the resolved part.
+
+    Only a real boolean is a choice; validation reports anything else, and the
+    part keeps the design default rather than guessing what was meant.
+    """
+    choice = item.get("decoupling")
+    if isinstance(choice, bool):
+        comp.decoupling_policy = DecouplingPolicy(auto=choice)
+
+
+def _apply_design_decoupling(declared: Any, components: list[ComponentDef]) -> None:
+    """Apply the design's ``decoupling`` declaration to every resolved part.
+
+    A part that states its own ``decoupling: true|false`` keeps that choice;
+    the packages of automatic capacitors are design-wide.
+    """
+    policy = normalize_decoupling(declared)
+    if not policy:
+        return
+    for comp in components:
+        own = comp.decoupling_policy
+        comp.decoupling_policy = DecouplingPolicy(
+            auto=own.auto if own is not None else policy.get("auto", True),
+            footprint=policy.get("footprint", ""),
+            bulk_footprint=policy.get("bulk_footprint", ""),
+        )
+
+
 def _apply_pinout_overrides(item: dict, comp: ComponentDef) -> None:
     """Apply YAML-level pinout overrides for a standalone component instance."""
     if "pinout_verified" in item:
@@ -876,6 +907,7 @@ def _resolve_component(
             if ref and result_index == 0:
                 comp.source_ref = ref
             comp.category = section_category
+            _apply_decoupling_choice(item, comp)
             _apply_power_envelopes(item, comp)
             _apply_power_map(item, comp)
             _maybe_enrich_component(item, comp, parts_lookup)
@@ -959,6 +991,7 @@ def _resolve_component(
         instance.source_mpn = str(item["mpn"])
     _apply_pinout_overrides(item, instance)
     _apply_partial_pin_overrides(item, instance)
+    _apply_decoupling_choice(item, instance)
     _apply_power_envelopes(item, instance)
     _apply_power_map(item, instance)
     _apply_net_prefix(item, instance)
@@ -1102,6 +1135,11 @@ def resolve_project_spec(
                 parts_lookup=parts_lookup,
             )
             components.extend(resolved)
+
+    # Design-level ``decoupling``. The canonical flow passes it under a private
+    # key; a spec loaded directly states it at the top level, where a list of
+    # that name is a category of blocks instead.
+    _apply_design_decoupling(spec.get("_decoupling", spec.get("decoupling")), components)
 
     return components, metadata
 

@@ -11,11 +11,15 @@ from typing import Final
 from . import calc
 from .component_db import (
     ComponentDef,
+    automatic_decoupling_enabled,
     component_ground_nets,
     decoupling_cap_returns_ok,
     decoupling_return_net,
+    explicit_decoupling_allocation,
     infer_rail_returns,
     is_ground_net,
+    parse_capacitance_farads,
+    spec_rail_capacitors,
 )
 
 _KNOWN_RAIL_VOLTAGES = {
@@ -324,12 +328,7 @@ def _parse_resistance_ohms(value: str) -> float | None:
 
 
 def _parse_capacitance_f(value: str) -> float | None:
-    raw = (value or "").strip().replace(" ", "").replace("µ", "u").replace("μ", "u").lower()
-    match = re.match(r"([\d.]+)(pf|nf|uf|mf|f)(?=[^a-z]|$)", raw)
-    if not match:
-        return None
-    number, unit = match.groups()
-    return float(number) * {"pf": 1e-12, "nf": 1e-9, "uf": 1e-6, "mf": 1e-3, "f": 1.0}[unit]
+    return parse_capacitance_farads(value)
 
 
 def _parse_inductance_h(value: str) -> float | None:
@@ -592,27 +591,18 @@ def _validate_decoupling(components: list[ComponentDef]) -> list[ValidationIssue
 
     A capacitor to a different ground domain (for example across an
     isolation barrier) does not decouple the rail and never counts.
+
+    A part whose automatic decoupling the design switched off is held to the
+    one-to-one match of design capacitors: a capacitor shared with other
+    parts on the rail would otherwise pass every one of them.
     """
     rail_returns = infer_rail_returns(components)
     design_grounds = set().union(*(component_ground_nets(comp) for comp in components)) if components else set()
-    standalone_caps: list[tuple[str, str, float]] = []
-    for comp in components:
-        if comp.ref_prefix.upper() != "C":
-            continue
-        cap_f = _parse_capacitance_f(comp.source_value or comp.value)
-        if not cap_f:
-            continue
-        nets = []
-        for pin in comp.pins:
-            net = comp.power_pins.get(pin.number) or comp.pin_nets.get(pin.number)
-            if net:
-                nets.append(net)
-        if len(nets) != 2:
-            continue
-        non_ground = [net for net in nets if not _is_ground_net(net)]
-        ground = [net for net in nets if _is_ground_net(net)]
-        if len(non_ground) == 1 and ground:
-            standalone_caps.append((non_ground[0], ground[0], cap_f))
+    standalone_caps: list[tuple[str, str, float]] = [
+        (rail, ground, _parse_capacitance_f(cap.source_value or cap.value) or 0.0)
+        for cap, rail, ground in spec_rail_capacitors(components)
+    ]
+    matched_caps = explicit_decoupling_allocation(components)
 
     issues = []
     for comp in components:
@@ -624,6 +614,7 @@ def _validate_decoupling(components: list[ComponentDef]) -> list[ValidationIssue
         pin_names = {pin.number: pin.name for pin in comp.pins}
         capacitor_caps = [bc for bc in comp.bypass_caps if _parse_capacitance_f(bc.value)]
         own_rails = {net for net in comp.power_pins.values() if net and not is_ground_net(net)}
+        own_capacitors_only = not automatic_decoupling_enabled(comp)
 
         def _returns_ok(rail: str, cap_ground: str) -> bool:
             return decoupling_cap_returns_ok(comp, rail, cap_ground, rail_returns, design_grounds)
@@ -646,25 +637,36 @@ def _validate_decoupling(components: list[ComponentDef]) -> list[ValidationIssue
                     or _supply_names_match(pin_name, bc.pin, bc.net, net)
                 )
                 for bc in capacitor_caps
-            ) or any(
-                cap_f > 0
-                and _returns_ok(net, cap_ground)
-                and not _other_rail(net, cap_net)
-                and (_supply_names_match(net, cap_net, pin_name) or _supply_names_match(pin_name, cap_net, net))
-                for cap_net, cap_ground, cap_f in standalone_caps
+            ) or (
+                (id(comp), net) in matched_caps
+                if own_capacitors_only
+                else any(
+                    cap_f > 0
+                    and _returns_ok(net, cap_ground)
+                    and not _other_rail(net, cap_net)
+                    and (_supply_names_match(net, cap_net, pin_name) or _supply_names_match(pin_name, cap_net, net))
+                    for cap_net, cap_ground, cap_f in standalone_caps
+                )
             )
             if not covered:
                 expected = decoupling_return_net(comp, net, rail_returns, design_grounds)
+                target = expected or "this part's own ground for that rail"
                 issues.append(
                     _issue(
                         comp,
                         "decoupling",
                         f"{net} on pin {pin_num} has no matching bypass cap"
-                        + ("" if expected else " to a determinable local ground"),
+                        + ("" if expected else " to a determinable local ground")
+                        + (
+                            " (automatic decoupling is switched off for this part)"
+                            if own_capacitors_only
+                            else ""
+                        ),
                         suggestion=(
-                            f"Add 100nF 0402 capacitor between {net} and {expected}"
-                            if expected
-                            else f"Add 100nF 0402 capacitor between {net} and this part's own ground for that rail"
+                            f"Place a decoupling capacitor for this part between {net} and {target} in the design, "
+                            "one per part on the rail, or remove 'decoupling: false'"
+                            if own_capacitors_only
+                            else f"Add 100nF 0402 capacitor between {net} and {target}"
                         ),
                     )
                 )
@@ -672,7 +674,13 @@ def _validate_decoupling(components: list[ComponentDef]) -> list[ValidationIssue
         for req in comp.power_reqs:
             if is_ground_net(req.net):
                 continue
-            if not any(bc.net == req.net and _returns_ok(req.net, bc.gnd_net) for bc in capacitor_caps) and not any(
+            if any(bc.net == req.net and _returns_ok(req.net, bc.gnd_net) for bc in capacitor_caps):
+                continue
+            if own_capacitors_only and req.net in own_rails:
+                # The supply-pin loop above already holds this rail to the
+                # one-to-one match and reports it when unmatched.
+                continue
+            if not any(
                 _supply_names_match(req.net, cap_net)
                 and _returns_ok(req.net, cap_ground)
                 and not _other_rail(req.net, cap_net)

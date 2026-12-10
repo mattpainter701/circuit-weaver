@@ -962,6 +962,13 @@ def _execute_stage(
                 str(routed_board),
                 "--timeout",
                 str(router_timeout),
+                # The router input is exported beside the board as
+                # <board>_autoroute.dsn and stays there after any attempt, good
+                # or bad. It is derived from the board on every run, so replace
+                # it: without this a second ``route`` on the same project, such
+                # as a retry after a timeout, stopped before it started. The
+                # session and routed board land in this attempt's own folder.
+                "--overwrite",
             ]
             for key, flag in (
                 ("route_max_passes", "--max-passes"),
@@ -1428,10 +1435,24 @@ def _project_has_spec(root: Path) -> bool:
     return _has_spec(root)
 
 
+def _is_rejected_generation(path: Path, base: Path) -> bool:
+    """True for a file of a schematic set that final KiCad ERC rejected.
+
+    ``generate`` keeps that set for inspection; it is never an input to a stage.
+    """
+    marker = dispatcher.REJECTED_OUTPUT_DIR.parts
+    parts = path.relative_to(base).parts
+    return any(parts[index : index + len(marker)] == marker for index in range(len(parts)))
+
+
 def _hierarchical_schematic_inputs(root: Path, selected_root: Path) -> list[Path]:
     search_root = root / "output" if selected_root.is_relative_to(root / "output") else root
     return sorted(
-        (path for path in search_root.rglob("*.kicad_sch") if path.is_file()),
+        (
+            path
+            for path in search_root.rglob("*.kicad_sch")
+            if path.is_file() and not _is_rejected_generation(path, search_root)
+        ),
         key=lambda path: str(path).casefold(),
     )
 
@@ -1452,6 +1473,8 @@ def _custom_footprint_inputs(root: Path, *, include_output: bool = True) -> list
                     except (OSError, ValueError):
                         continue
                     if not relative.parts or relative.parts[0].casefold() == ".circuit-weaver":
+                        continue
+                    if _is_rejected_generation(path, root):
                         continue
                     if not include_output and relative.parts[0].casefold() == "output":
                         continue

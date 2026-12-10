@@ -16,6 +16,11 @@ circuit-weaver workflow status ./sensor --json
 circuit-weaver workflow resume ./sensor --json
 ```
 
+`runtime-info --json` reports the package version and interpreter, the source
+commit when the package runs from a git checkout, the version of the KiCad it
+found and whether that KiCad's Python imports `pcbnew`.
+[Field reference](project-workflows.md#runtime-and-project-selection)
+
 `workflow resume` executes the saved plan after checking input and artifact
 hashes. The existing `resume <project> --json` only prints a continuation plan;
 add `--execute` to run it. See [Project lifecycle workflows](project-workflows.md)
@@ -105,6 +110,24 @@ and generated support passives stay with their owning block. Read paths from
 the manifest instead of assuming filenames. Manifest paths are relative to its
 directory; verification fields distinguish generated-but-unverified output
 from a schematic checked by KiCad.
+
+**When final KiCad ERC finds errors**, `generate` exits 2 and publishes no
+schematic. Output from an earlier successful run is left as it was. Two things
+are kept for diagnosis:
+
+- `erc_report.json` in the output directory. Each violation has its `type`, the
+  `sheet` it is on (KiCad's hierarchical path, such as `/power/`) and the `net`
+  when it can be determined. The pin of a power symbol, which KiCad reports only
+  as `#PWR…`, is given the rail it names. `net` is `null` when the pins of one
+  violation are on different nets; each pin then carries its own `net`.
+- The rejected schematic set in `.circuit-weaver/rejected/` inside the output
+  directory, with a `REJECTED.txt` notice. Open its root schematic in KiCad and
+  run the electrical rules checker to see the markers. `rejected_schematic` in
+  the report and in the JSON error gives the path.
+
+The rejected set is not design output. Project discovery, status and the
+workflow stages do not read it, and the next `generate` run replaces it or
+removes it together with the report.
 
 The placement bundle is an exhaustive heuristic review aid, never a PCB or
 fabrication artifact. `placement_result.json` is published only after its
@@ -554,6 +577,11 @@ The edge applies to the footprint envelope, with the configured board clearance.
 Determine the mating direction from the actual footprint drawing; a J reference
 alone cannot establish it. `layout_review` reports missing connector intent and
 sparse-board warnings separately from DRC and manufacturing approval.
+Placement does not keep ground domains apart. On a board with more than one
+ground net that is not joined under `ground_bridges`, `layout_review.ground_domains`
+lists the domains, the parts in each, the parts that span two, and whether the
+domains' extents overlap; the stage still succeeds
+([validation codes](validation-codes.md#ground-domains-in-placement)).
 Native placement uses the true courtyard center even when the library footprint
 origin is at a pin. Pad offsets and fixed coordinates are transformed between
 that center and the native origin; output retains native footprint coordinates.

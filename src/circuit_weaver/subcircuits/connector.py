@@ -76,7 +76,10 @@ class ConnectorTemplate(SubcircuitTemplate):
             "type": "boolean",
             "required": False,
             "default": True,
-            "description": "Add input decoupling capacitor (power connectors)",
+            "description": (
+                "Add input decoupling capacitor (power connectors); "
+                "false also switches off automatic decoupling for the connector"
+            ),
         },
     ]
 

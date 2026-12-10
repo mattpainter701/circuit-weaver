@@ -83,6 +83,9 @@ class DesignIR:
     ground_bridges: list[dict[str, Any]]
     # Deliberate joins between ground domains (see below)
 
+    decoupling: dict[str, Any]
+    # Design default for automatic decoupling (see below)
+
     components_db: str      # project-local part registry, as authored
     source_path: str        # runtime only: where the spec was loaded from
 ```
@@ -122,6 +125,36 @@ Parameters vary by template. See [docs/templates.md](templates.md) for per-templ
 | `fsw` | float | Switching frequency (Hz) |
 | `speed_khz` | int | Bus speed (I2C/SPI) |
 | `bus_capacitance_pf` | float | Bus capacitance for pull-up calculation |
+
+## Bare Passives
+
+A resistor, capacitor, inductor or ferrite bead needs no `ic`. Give it a `ref`,
+a `value` and its two nets:
+
+```yaml
+analog:
+  - ref: R1
+    value: 10k
+    footprint: Resistor_SMD:R_0603_1608Metric   # optional
+    section: channel_a                          # optional
+    pin_nets_extra: {"1": SENSE_A, "2": GND}
+```
+
+- It is accepted under any category. The reference designator must name the
+  part: its letters are `R`, `C`, `L` or `FB`.
+- It is drawn on the sheet named by its `section`, next to the other blocks of
+  that section. Without `section` the category it is listed under names the
+  sheet, so an item under `passives:` stays on the `passives` sheet.
+- Without `footprint` the package comes from a size in the value text
+  (`100nF 0603`), otherwise 0402 for resistors and capacitors and 0805 for
+  inductors.
+- Under `passives:` only, the kind is also read from the footprint or the value
+  text when the designator does not name it.
+
+Any other item without `ic` or `type` is rejected with `missing-ic`, including
+an item whose designator names something else (`U7`, `RN1`) and an item with no
+`value`. A bare passive is never given an automatic decoupling capacitor of its
+own.
 
 ## DesignInterface
 
@@ -222,6 +255,101 @@ Declared nets are treated as one domain, and each declaration is reported as
 `ground-bridge-declared` (info) in every validation run. A declaration naming a
 net that no part uses is an error. Entries with fewer than two nets, without
 `reason`, or with unknown keys are rejected when the spec is normalized.
+
+Placement uses the same merged domains. A design that still has more than one
+ground domain gets the `ground-domains-not-separated` warning, because automatic
+placement does not keep domains apart
+([validation codes](validation-codes.md#ground-domains-in-placement)).
+
+## Automatic Decoupling
+
+A part that declares supply pins (`power_pins`, in a spec `power_pins_extra`)
+gets one 100 nF capacitor per supply rail, returning to the part's own ground,
+and a 10 µF bulk capacitor when it has three or more rails. The top-level
+`decoupling` key and a block's own `decoupling` control this as design data. The same supply-pin
+declaration is what places the KiCad power flags, so it cannot be left out to
+avoid the capacitors.
+
+A capacitor the design already places takes the place of the automatic one:
+
+```yaml
+digital:
+  - ic: MY_LOGIC_IC
+    ref: U1
+    section: logic
+    power_pins_extra: {"1": VDD_3P3, "8": GND}
+  - ref: C1                    # counts as U1's decoupling capacitor
+    value: 100nF
+    footprint: Capacitor_SMD:C_0603_1608Metric
+    section: logic
+    pin_nets_extra: {"1": VDD_3P3, "2": GND}
+```
+
+The capacitor must sit between the net of the supply pin and the part's own
+ground for that rail, and have a capacitance the automatic pass would accept
+there (10 nF to 1 µF by default). Capacitors are matched to parts one-to-one,
+so one capacitor on a rail shared by five parts covers one of them and the
+other four still get an automatic capacitor. The full matching rule is under
+[decoupling](validation-codes.md#decoupling); validation lists each match as
+`decoupling-explicit`.
+
+### Switching it off (`decoupling: false`)
+
+To place a part's decoupling capacitors yourself, switch the automatic ones
+off on that block, or for the whole design with a block able to switch them
+back on:
+
+```yaml
+decoupling: false              # design default; same as {auto: false}
+
+digital:
+  - ic: MY_LOGIC_IC
+    ref: U1                    # no automatic capacitors (design default)
+    power_pins_extra: {"1": VDD_3P3, "8": GND}
+  - ic: MY_LOGIC_IC
+    ref: U2
+    decoupling: true           # this part keeps its automatic capacitors
+    power_pins_extra: {"1": VDD_3P3, "8": GND}
+```
+
+- `decoupling` on a block is `true` or `false` and works on component and
+  template blocks alike. It is the same key the `connector` template uses for
+  its input capacitor.
+- A block's own value wins over the design default. Without either, automatic
+  decoupling is on.
+- Only capacitors of the automatic pass are affected, including the bulk
+  capacitor of a part with three or more rails. Capacitors that a template
+  builds or that a part's catalog entry lists stay.
+- A part that is switched off is still checked. Decoupling coverage reports
+  each supply pin until a capacitor of the design is matched to that part, one
+  capacitor per part on the rail: a single capacitor does not pass five parts.
+  Such parts are matched before parts that still have automatic decoupling.
+- A value that is not a boolean is an error: `decoupling-option` on a block,
+  and a rejected spec at the design level, as is an unknown key in the mapping.
+- At the top level a list named `decoupling` is a category of blocks, like any
+  other category name.
+
+### Package of automatic capacitors
+
+Automatic capacitors use 0402 for decoupling and 0805 for bulk unless the
+design states otherwise:
+
+```yaml
+decoupling:
+  footprint: Capacitor_SMD:C_0603_1608Metric        # decoupling capacitors
+  bulk_footprint: Capacitor_SMD:C_1206_3216Metric   # bulk capacitors
+```
+
+- Either key may be given alone, with or without `auto`.
+- A package that a part's own data names for a recommended capacitor still
+  wins. A recommended value with no package takes `footprint` below 1 µF and
+  `bulk_footprint` from 1 µF up.
+- Capacitors the design places itself, and capacitors a template builds, keep
+  their own packages.
+- A package must be written `Library:Footprint`; anything else is rejected when
+  the spec is normalized. A package missing from the local KiCad footprint
+  libraries is reported as `footprint-library-missing` on `decoupling.footprint`
+  or `decoupling.bulk_footprint`.
 
 ## Compilation
 

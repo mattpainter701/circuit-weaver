@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import shutil
 import subprocess
 import textwrap
 from pathlib import Path
@@ -14,14 +13,10 @@ from circuit_weaver.kicad_bridge import find_kicad_python
 from circuit_weaver.pcb_copper_cleanup import cleanup_copper
 
 
-@pytest.fixture(scope="module")
-def native_kicad():
+@pytest.fixture
+def native_kicad(kicad_cli):
     python = find_kicad_python()
-    cli = shutil.which("kicad-cli") or next(
-        (str(path) for version in ("10.0", "9.0", "8.0")
-         if (path := Path(f"C:/Program Files/KiCad/{version}/bin/kicad-cli.exe")).is_file()), None,
-    )
-    if not python or not cli:
+    if not python:
         reason = "Native copper cleanup integration requires KiCad pcbnew and kicad-cli"
         if os.getenv("CW_REQUIRE_NATIVE_PCB_TESTS") == "1":
             pytest.fail(reason)

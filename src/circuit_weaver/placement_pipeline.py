@@ -25,6 +25,7 @@ from .assembly_manifest import AssemblyItem, AssemblyManifest, build_assembly_ma
 from .component_db import ComponentDef, PinDef
 from .placement_context import build_placement_context, write_placement_context
 from .placement_optimizer import PlacementConfig, component_part_number, optimize_placement
+from .placement_readiness import ground_domain_placement_finding
 from .placement_viewer import generate_viewer
 from .svg_placement import export_placement_svg
 
@@ -418,6 +419,7 @@ def _generate_placement_review_staged(
     constraints: list[dict] | None = None,
     include_auto_bypass: bool = True,
     assembly_manifest: AssemblyManifest | None = None,
+    ground_bridges: list[dict] | None = None,
 ) -> dict:
     """Build a placement review in staging and publish its commit manifest last.
 
@@ -489,6 +491,14 @@ def _generate_placement_review_staged(
 
     board_width = float(optimizer_result.get("board_width_mm", 100.0))
     board_height = float(optimizer_result.get("board_height_mm", 80.0))
+    # Non-blocking: the proposal stays reviewable, but it must say that ground
+    # domains were not kept apart. Absent for single-domain designs.
+    domain_finding = ground_domain_placement_finding(
+        inventory.components,
+        ground_bridges,
+        positions={ref: (float(row["x"]), float(row["y"])) for ref, row in placements.items()},
+    )
+    review_warnings = [domain_finding] if domain_finding else []
     context = build_placement_context(
         inventory.components,
         placements,
@@ -497,6 +507,7 @@ def _generate_placement_review_staged(
         constraints=constraints,
         constraint_evaluation=optimizer_result.get("constraint_evaluation"),
         placement_quality=quality,
+        review_warnings=review_warnings,
     )
     write_placement_context(context, staging_dir / PLACEMENT_CONTEXT_FILENAME)
 
@@ -602,6 +613,8 @@ def _generate_placement_review_staged(
         "placements": placements,
         "artifacts": _artifact_rows(statuses),
     }
+    if review_warnings:
+        payload["review_warnings"] = review_warnings
     _write_result(payload, staging_dir)
     _publish_staged_artifacts(staging_dir, target, _ARTIFACT_FILENAMES)
     return _return_payload(payload, target)
@@ -617,6 +630,7 @@ def generate_placement_review(
     constraints: list[dict] | None = None,
     include_auto_bypass: bool = True,
     assembly_manifest: AssemblyManifest | None = None,
+    ground_bridges: list[dict] | None = None,
 ) -> dict:
     """Generate and coherently publish exhaustive, review-only placement artifacts.
 
@@ -625,6 +639,10 @@ def generate_placement_review(
     result is published last as its commit manifest. Any exception removes all
     pipeline-owned destination files, so callers can never observe a stale
     success result or a mixed-generation placement set.
+
+    ``ground_bridges`` are the design's declared ground joins. A design that
+    still has several ground domains gets a ``review_warnings`` entry, because
+    the optimizer does not keep the domains apart.
     """
     target = Path(output_dir)
     target.mkdir(parents=True, exist_ok=True)
@@ -647,6 +665,7 @@ def generate_placement_review(
                 constraints=constraints,
                 include_auto_bypass=include_auto_bypass,
                 assembly_manifest=assembly_manifest,
+                ground_bridges=ground_bridges,
             )
         except BaseException as exc:
             try:

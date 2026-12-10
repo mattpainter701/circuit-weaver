@@ -201,6 +201,14 @@ Set `require_kicad=True` for release-quality generation. Internal validation
 does not equal real KiCad verification; this option fails unless the exact
 final published hierarchy passes `kicad-cli` ERC.
 
+When final KiCad ERC finds errors, `generate_artifacts` raises
+`KiCadVerificationError` (a `ValueError`) and publishes no schematic. Its `erc`
+attribute is the ERC result also written to `erc_report.json`: every violation
+has `type`, `sheet`, `net` (or `None`) and `items`. Its `rejected_schematic`
+attribute is the path, relative to the output directory, of the rejected root
+schematic kept under `.circuit-weaver/rejected/`, or an empty string when it
+could not be kept. See [generate](cli-reference.md#generate).
+
 ---
 
 ## Durable import, analysis, status, and resume

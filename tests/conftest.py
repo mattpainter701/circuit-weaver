@@ -138,6 +138,29 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
             )
 
 
+def _native_kicad_unavailable(reason: str) -> None:
+    """Skip, or fail when the run declared the native KiCad tests mandatory."""
+    if os.getenv("CW_REQUIRE_NATIVE_PCB_TESTS") == "1":
+        pytest.fail(reason)
+    pytest.skip(reason)
+
+
+@pytest.fixture
+def kicad_cli() -> str:
+    """The ``kicad-cli`` that ``runtime-info`` reports, or a classified skip.
+
+    Tests must not look KiCad up themselves. A test-side ``shutil.which`` sees
+    only ``PATH``, so a default Windows install (found by the runtime through
+    its install folder) silently skipped every board round trip.
+    """
+    from circuit_weaver.autoroute import _find_kicad_cli
+
+    cli = _find_kicad_cli()
+    if not cli:
+        _native_kicad_unavailable("KiCad CLI is not available")
+    return cli
+
+
 @pytest.fixture
 def tmp_path() -> Iterator[Path]:
     """Repo-local tmp_path override for Windows hosts with broken basetemp ACLs."""

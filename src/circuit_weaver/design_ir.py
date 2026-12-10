@@ -35,6 +35,7 @@ _CANONICAL_KEYS = {
 _RESOLUTION_KEYS = ("components_db", "_source_path")
 _EXTERNAL_PULLUP_KEYS = {"nets", "provided_by", "rail", "reference"}
 _GROUND_BRIDGE_KEYS = {"nets", "reason"}
+_DECOUPLING_KEYS = {"auto", "footprint", "bulk_footprint"}
 _BLOCK_KINDS = {"template", "component"}
 _INTERFACE_DIRECTIONS = {"input", "output", "bidirectional", "passive"}
 _POWER_DIRECTIONS = {"source", "load", "bidirectional"}
@@ -259,6 +260,9 @@ class DesignIR:
     # safety capacitor across an isolation barrier). Validation rejects any
     # other part that joins two grounds; see ``_normalize_ground_bridges``.
     ground_bridges: list[dict[str, Any]] = field(default_factory=list)
+    # Design-level default for automatic decoupling; see ``normalize_decoupling``.
+    # Empty when the design states nothing.
+    decoupling: dict[str, Any] = field(default_factory=dict)
     # Project-local part registry (as authored) and the spec file location
     # used to resolve it. ``source_path`` is runtime-only.
     components_db: str = ""
@@ -365,6 +369,59 @@ def _normalize_ground_bridges(raw: Any) -> list[dict[str, Any]]:
     return normalized
 
 
+def normalize_decoupling(raw: Any) -> dict[str, Any]:
+    """Normalize the design-level ``decoupling`` declaration, failing closed.
+
+    It sets the design's default for automatic decoupling; a block's own
+    ``decoupling: true|false`` overrides it for that part::
+
+        decoupling: false          # same as {auto: false}
+
+        decoupling:
+          auto: false              # the design places its own capacitors
+
+    It also names the packages of the capacitors the automatic pass adds, in
+    place of the built-in 0402 (decoupling) and 0805 (bulk)::
+
+        decoupling:
+          footprint: Capacitor_SMD:C_0603_1608Metric
+          bulk_footprint: Capacitor_SMD:C_1206_3216Metric
+
+    Anything that is not plainly a boolean is rejected for ``auto``: a
+    mistyped value must not silently leave the automatic capacitors on, or
+    switch them off. A package must be written ``Library:Footprint``. A list
+    under ``decoupling`` is a category of blocks with that name, as for any
+    other category, and declares nothing.
+    """
+    if raw is None or isinstance(raw, list):
+        return {}
+    if isinstance(raw, bool):
+        return {"auto": raw}
+    if not isinstance(raw, dict):
+        raise TypeError("decoupling must be true, false, or a mapping such as {auto: false}")
+    unknown = sorted(str(key) for key in set(raw) - _DECOUPLING_KEYS)
+    if unknown:
+        valid = ", ".join(sorted(_DECOUPLING_KEYS))
+        raise ValueError(f"decoupling has unknown key(s) {', '.join(unknown)}. Expected: {valid}")
+    normalized: dict[str, Any] = {}
+    if "auto" in raw:
+        if not isinstance(raw["auto"], bool):
+            raise ValueError("decoupling.auto must be true or false")
+        normalized["auto"] = raw["auto"]
+    for key in ("footprint", "bulk_footprint"):
+        if key not in raw:
+            continue
+        value = raw[key]
+        library, _, name = value.strip().partition(":") if isinstance(value, str) else ("", "", "")
+        if not library.strip() or not name.strip():
+            raise ValueError(
+                f"decoupling.{key} must be a KiCad footprint written Library:Footprint, "
+                "for example Capacitor_SMD:C_0603_1608Metric"
+            )
+        normalized[key] = value.strip()
+    return normalized
+
+
 def external_pullup_nets(ir: "DesignIR | None") -> dict[str, dict[str, Any]]:
     """Map each externally pulled-up net to its declaration."""
     if ir is None:
@@ -450,8 +507,11 @@ def _normalize_block(raw: dict[str, Any], *, default_section: str, index: int) -
         # pinout_verified). Stash any of these in params so they round-
         # trip through the canonical IR and reach _resolve_component.
         # An explicit ``footprint`` must reach passive inference too, or a
-        # bare R/C/L silently falls back to its default package.
+        # bare R/C/L silently falls back to its default package. ``decoupling``
+        # is the per-part switch for automatic decoupling; template blocks
+        # carry it through the generic branch above.
         _COMPONENT_PIN_OVERRIDES = (
+            "decoupling",
             "footprint",
             "pin_map",
             "pin_nets_extra",
@@ -605,6 +665,7 @@ def normalize_design_spec(spec: dict[str, Any]) -> DesignIR:
         operating_cases=operating_cases,
         external_pullups=_normalize_external_pullups(_outer_or_inner("external_pullups")),
         ground_bridges=_normalize_ground_bridges(_outer_or_inner("ground_bridges")),
+        decoupling=normalize_decoupling(_outer_or_inner("decoupling")),
         components_db=str(_outer_or_inner("components_db") or "").strip(),
         source_path=str(_outer_or_inner("_source_path") or "").strip(),
     )
@@ -653,6 +714,8 @@ def design_ir_to_spec(ir: DesignIR) -> dict[str, Any]:
         spec["external_pullups"] = copy.deepcopy(ir.external_pullups)
     if ir.ground_bridges:
         spec["ground_bridges"] = copy.deepcopy(ir.ground_bridges)
+    if ir.decoupling:
+        spec["decoupling"] = copy.deepcopy(ir.decoupling)
     if ir.components_db:
         spec["components_db"] = ir.components_db
     if ir.operating_cases is not None:
@@ -709,6 +772,11 @@ def design_ir_to_engine_spec(ir: DesignIR) -> dict[str, Any]:
         spec["components_db"] = ir.components_db
     if ir.source_path:
         spec["_source_path"] = ir.source_path
+    # The design-level decoupling default is applied where parts are resolved.
+    # It travels under a private key: a section may itself be named
+    # ``decoupling`` and owns that key in this section-grouped form.
+    if ir.decoupling:
+        spec["_decoupling"] = copy.deepcopy(ir.decoupling)
     return spec
 
 

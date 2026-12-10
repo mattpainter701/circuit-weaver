@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import shutil
 import subprocess
 import tempfile
@@ -40,12 +41,21 @@ _ERROR_TYPES = frozenset(
 
 @dataclass
 class ErcViolation:
-    """A single ERC violation from kicad-cli output."""
+    """A single ERC violation from kicad-cli output.
+
+    ``sheet`` is the hierarchical sheet path KiCad reported it on (``/`` is
+    the root sheet, empty when KiCad did not say). ``net`` is the net every
+    named pin of the violation is on, or None when it could not be determined
+    or the pins are on different nets; each resolved item also carries its own
+    ``net``.
+    """
 
     type: str
     description: str
     severity: str  # "error" | "warning"
     items: list[dict] = field(default_factory=list)
+    sheet: str = ""
+    net: str | None = None
 
 
 @dataclass
@@ -77,6 +87,8 @@ class ErcResult:
                     "type": v.type,
                     "description": v.description,
                     "severity": v.severity,
+                    "sheet": v.sheet,
+                    "net": v.net,
                     "items": v.items,
                 }
                 for v in self.violations
@@ -154,6 +166,7 @@ def run_erc(schematic: str | Path, *, timeout: int = 60) -> ErcResult:
 
         raw = json.loads(tmp_path.read_text(encoding="utf-8"))
         result = _parse_erc_json(raw, str(schematic))
+        _annotate_violation_nets(result, cli, schematic, timeout)
         _logger.info(
             "ERC: %d error(s), %d warning(s) in %s",
             result.errors,
@@ -202,15 +215,15 @@ def _parse_erc_json(raw: dict, schematic: str) -> ErcResult:
     sheets = raw.get("sheets")
     if isinstance(sheets, list):
         raw_violations = [
-            violation
+            (str(sheet.get("path") or ""), violation)
             for sheet in sheets
             if isinstance(sheet, dict)
             for violation in (sheet.get("violations", []) or [])
         ]
     else:
-        raw_violations = raw.get("violations", []) or []
+        raw_violations = [("", violation) for violation in raw.get("violations", []) or []]
 
-    for v in raw_violations:
+    for sheet_path, v in raw_violations:
         vtype = v.get("type", "unknown")
         severity = _classify_severity(vtype, v.get("severity", "warning"))
         violations.append(
@@ -219,6 +232,7 @@ def _parse_erc_json(raw: dict, schematic: str) -> ErcResult:
                 description=v.get("description", ""),
                 severity=severity,
                 items=v.get("items", []),
+                sheet=sheet_path,
             )
         )
 
@@ -246,3 +260,163 @@ def _classify_severity(vtype: str, raw_severity: str) -> str:
     if vtype.lower() in _ERROR_TYPES:
         return "error"
     return "warning"
+
+
+# KiCad names a pin in an ERC item as ``Symbol U1 Pin 3 [VDD, Power input, Line]``
+# and the unnumbered pin of a power symbol as ``Symbol #PWR01 Hidden pin  [Power input, Line]``.
+_PIN_ITEM = re.compile(r"^Symbol\s+(?P<ref>\S+)\s+(?:Hidden pin|Pin)(?:\s+(?P<pin>[^\s\[]+))?")
+_QUOTED = r'"((?:[^"\\]|\\.)*)"'
+_NETLIST_TOKEN = re.compile(
+    rf"\(name\s+{_QUOTED}\)|\(node\s*\(ref\s+{_QUOTED}\)\s*\(pin\s+{_QUOTED}\)"
+)
+_PLACED_SYMBOL = re.compile(r'\(symbol\s*\(lib_id\s+"')
+_REFERENCE_PROPERTY = re.compile(rf'\(property\s+"Reference"\s+{_QUOTED}')
+_INSTANCE_REFERENCE = re.compile(rf"\(reference\s+{_QUOTED}\)")
+_VALUE_PROPERTY = re.compile(rf'\(property\s+"Value"\s+{_QUOTED}')
+_SHEET_FILE = re.compile(rf'\(property\s+"Sheet ?file"\s+{_QUOTED}')
+_MAX_SHEET_FILES = 500
+_NET_LOOKUP_TIMEOUT_SECONDS = 30.0
+
+
+def _unquote(text: str) -> str:
+    return re.sub(r"\\(.)", r"\1", text)
+
+
+def _item_pin(item: object) -> tuple[str, str] | None:
+    if not isinstance(item, dict):
+        return None
+    match = _PIN_ITEM.match(str(item.get("description") or ""))
+    if match is None:
+        return None
+    reference, pin = match.group("ref"), match.group("pin") or ""
+    # Only a power symbol is identified without a pin number: its value is the net.
+    return (reference, pin) if pin or reference.startswith("#") else None
+
+
+def _netlist_pin_nets(cli: Path, schematic: Path, timeout: float) -> dict[tuple[str, str], str]:
+    """Map (reference, pin number) to its net name using KiCad's own netlist."""
+    with tempfile.TemporaryDirectory(prefix="cw-erc-net-", ignore_cleanup_errors=True) as folder:
+        netlist = Path(folder) / "erc.net"
+        proc = subprocess.run(
+            [str(cli), "sch", "export", "netlist", "--format", "kicadsexpr", "--output", str(netlist), str(schematic)],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+        if proc.returncode != 0 or not netlist.is_file():
+            return {}
+        text = netlist.read_text(encoding="utf-8", errors="replace")
+    start = text.find("(nets")
+    if start < 0:
+        return {}
+    pins: dict[tuple[str, str], str] = {}
+    net: str | None = None
+    for match in _NETLIST_TOKEN.finditer(text, start):
+        name, ref, pin = match.groups()
+        if name is not None:
+            net = _unquote(name)
+        elif net:
+            pins[(_unquote(ref), _unquote(pin))] = net
+    return pins
+
+
+def _balanced_block(text: str, start: int) -> str:
+    """Return the parenthesised expression that opens at ``start``."""
+    depth = 0
+    quoted = False
+    index = start
+    while index < len(text):
+        char = text[index]
+        if quoted:
+            if char == "\\":
+                index += 1
+            elif char == '"':
+                quoted = False
+        elif char == '"':
+            quoted = True
+        elif char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth == 0:
+                return text[start : index + 1]
+        index += 1
+    return text[start:]
+
+
+def _power_symbol_nets(schematic: Path) -> dict[str, str]:
+    """Map each power-symbol reference (``#PWR...``) to the net it names.
+
+    A power symbol is absent from the netlist: its value is the net. Only
+    references that name exactly one net across the hierarchy are returned.
+    """
+    values: dict[str, set[str]] = {}
+    pending = [schematic]
+    seen: set[Path] = set()
+    while pending and len(seen) < _MAX_SHEET_FILES:
+        sheet = pending.pop()
+        try:
+            resolved = sheet.resolve()
+            if resolved in seen or not resolved.is_file():
+                continue
+            seen.add(resolved)
+            text = resolved.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        pending.extend(resolved.parent / _unquote(name) for name in _SHEET_FILE.findall(text))
+        for placed in _PLACED_SYMBOL.finditer(text):
+            block = _balanced_block(text, placed.start())
+            value = _VALUE_PROPERTY.search(block)
+            if value is None:
+                continue
+            references = set(_REFERENCE_PROPERTY.findall(block)) | set(_INSTANCE_REFERENCE.findall(block))
+            for reference in references:
+                # #FLG symbols are power flags: they mark a net, they do not name one.
+                if reference.startswith("#") and not reference.startswith("#FLG"):
+                    values.setdefault(_unquote(reference), set()).add(_unquote(value.group(1)))
+    return {reference: next(iter(nets)) for reference, nets in values.items() if len(nets) == 1}
+
+
+def _annotate_violation_nets(result: ErcResult, cli: Path, schematic: Path, timeout: float) -> None:
+    """Add the net name to every violation whose pins can be traced to one.
+
+    Best effort: the ERC verdict never depends on it, so any failure leaves
+    the nets unset instead of changing the result.
+    """
+    try:
+        _resolve_violation_nets(result, cli, schematic, min(float(timeout), _NET_LOOKUP_TIMEOUT_SECONDS))
+    except Exception as exc:  # A lookup failure must not turn a verdict into an operational error.
+        _logger.warning("Could not determine ERC violation nets: %s", exc)
+
+
+def _resolve_violation_nets(result: ErcResult, cli: Path, schematic: Path, timeout: float) -> None:
+    pins = {
+        pin
+        for violation in result.violations
+        for item in violation.items or []
+        if (pin := _item_pin(item))
+    }
+    if not pins:
+        return
+    pin_nets: dict[tuple[str, str], str] = {}
+    power_nets: dict[str, str] = {}
+    if any(not ref.startswith("#") for ref, _pin in pins):
+        pin_nets = _netlist_pin_nets(cli, schematic, timeout)
+    if any(ref.startswith("#") for ref, _pin in pins):
+        power_nets = _power_symbol_nets(schematic)
+    for violation in result.violations:
+        nets: set[str] = set()
+        unresolved = False
+        for item in violation.items or []:
+            pin = _item_pin(item)
+            if pin is None:
+                continue
+            net = power_nets.get(pin[0]) if pin[0].startswith("#") else pin_nets.get(pin)
+            if net:
+                item["net"] = net
+                nets.add(net)
+            else:
+                unresolved = True
+        if len(nets) == 1 and not unresolved:
+            violation.net = next(iter(nets))

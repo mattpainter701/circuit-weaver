@@ -105,7 +105,10 @@ envelopes include off-center footprint origins. Its connectivity cost uses rotat
 pad endpoints, so orientation affects the search. DRC checks actual copper and
 project constraints after placement and again after routing. Passing these checks
 does not replace review of switching loops, high-speed constraints, thermal design,
-silkscreen warnings, or fabrication readiness. Padless generated placement previews
+silkscreen warnings, or fabrication readiness. Placement and routing do not keep
+ground domains apart or apply a clearance between them; a board with several
+ground domains is reported as `ground-domains-not-separated`
+([validation codes](validation-codes.md#ground-domains-in-placement)). Padless generated placement previews
 must first be forward-annotated into a real electrical PCB. `build-pcb` provides
 a prototype path from the generated root schematic using local library
 footprints and exact pin/pad checks; it grants no manufacturing approval. See
