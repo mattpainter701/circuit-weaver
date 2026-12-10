@@ -104,7 +104,7 @@ Automatic decoupling uses the same rule: each capacitor returns to the ground pi
 
 A single-domain design gets no finding and none of these fields, apart from an empty `warnings` list in `placement_readiness.json`. Because it is a warning, `validate --strict` fails on a multi-domain design.
 
-**Fix:** Review the board by hand: group each domain, put the spanning parts on the boundary, and enforce the required clearance and creepage in the KiCad design rules. If the grounds are joined on purpose, declare them under `ground_bridges`. Field connectors can be pinned to an edge with a `placement` constraint ([place-pcb](cli-reference.md#place-pcb)).
+**Fix:** Review the board by hand: group each domain, put the spanning parts on the boundary, and enforce the required clearance and creepage in the KiCad design rules. If the grounds are joined on purpose, declare them under `ground_bridges`. Field connectors can be pinned to an edge with a `placement` constraint ([place-pcb](cli-reference.md#place-pcb)). Domain-aware placement and a declared clearance are proposed in [ground-domain placement](proposals/placement-ground-domains.md).
 
 ---
 
