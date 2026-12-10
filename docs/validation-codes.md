@@ -26,6 +26,10 @@ Three validation categories are **hard-gated** at generation time — `generate_
 - `unverified-pinout` — a stub-pinout IC lacks an explicit pin_map / `pinout_verified: true`.
 - `orphan-interface` — **new Sprint 41** — a block declared an interface whose net no other block consumes.
 
+The category also carries one **warning**, which never blocks generation or placement:
+
+- `ground-domains-not-separated` — the design has more than one [ground domain](#ground-domains) after `ground_bridges` merging. Automatic placement does not keep ground domains apart and the design cannot yet declare a clearance between them, so parts of different domains can be placed side by side. See [ground domains in placement](#ground-domains-in-placement).
+
 `--no-require-valid` still bypasses **soft** electrical warnings: crystal-load tolerance, rc/lc-filter cutoff hints, cap-voltage derating hints, power-budget definition gaps, thermal margin warnings, signal-integrity termination hints.
 
 ## Check Categories
@@ -83,6 +87,24 @@ Automatic decoupling uses the same rule: each capacitor returns to the ground pi
 - `ground-bridge-unknown-net` — error: a `ground_bridges` entry names a net no part uses.
 
 **Fix:** Return the part to the ground of its own domain, or declare the capacitor explicitly. If the join is deliberate (a net tie, a safety capacitor across a barrier), list the nets under `ground_bridges` with a reason.
+
+#### Ground domains in placement
+
+**What it checks:** Whether the design still has more than one ground domain once `ground_bridges` are merged. A part belongs to the domain of its own ground pins. A part without a ground pin takes the domain its other nets return to. A part wired to two or more domains (an isolator, an isolated converter) spans them.
+
+**Sub-code:** `ground-domains-not-separated` — **warning**, category `placement_readiness`. The message lists the domains and the parts that span them. It states that placement did not keep the domains apart and that no clearance between them is declared. It is reported in three places:
+
+| Where | Field |
+|-|-|
+| `validate` and `placement_readiness.json` | `warnings[]` and `summary.warnings`; `ready` is unaffected |
+| `placement_result.json` and `placement_review_context.json` | `review_warnings[]`, with the parts of each domain and `placed_extents` |
+| `place-pcb` and the workflow `place` stage | `placement.layout_review.ground_domains`, and its message in `layout_review.warnings` |
+
+`placed_extents.overlapping_domain_pairs` lists the domain pairs whose bounding boxes overlap on that placement. The box covers the centres of the parts wired to exactly one domain. An empty list is a measurement of one placement; it does not mean the domains were separated on purpose or that any clearance holds.
+
+A single-domain design gets no finding and none of these fields, apart from an empty `warnings` list in `placement_readiness.json`. Because it is a warning, `validate --strict` fails on a multi-domain design.
+
+**Fix:** Review the board by hand: group each domain, put the spanning parts on the boundary, and enforce the required clearance and creepage in the KiCad design rules. If the grounds are joined on purpose, declare them under `ground_bridges`. Field connectors can be pinned to an edge with a `placement` constraint ([place-pcb](cli-reference.md#place-pcb)).
 
 ---
 

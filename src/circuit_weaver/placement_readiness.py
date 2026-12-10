@@ -17,12 +17,18 @@ anything.
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from .design_ir import DesignIR
     from .validator import ValidationCheckResult, ValidationIssue
+
+# Non-blocking finding: the design has several ground domains and placement
+# neither groups them nor enforces a clearance between them.
+GROUND_DOMAIN_PLACEMENT_CODE = "ground-domains-not-separated"
+_MAX_LISTED_SPANNING_REFS = 12
 
 
 # ---------------------------------------------------------------------------
@@ -81,11 +87,13 @@ class PlacementReadinessReport:
     blocking: list[dict] = field(default_factory=list)
     auto_repaired: list[dict] = field(default_factory=list)
     summary: dict = field(default_factory=dict)
+    warnings: list[dict] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return {
             "ready": self.ready,
             "blocking": list(self.blocking),
+            "warnings": list(self.warnings),
             "auto_repaired": list(self.auto_repaired),
             "summary": dict(self.summary),
         }
@@ -350,8 +358,136 @@ def placement_readiness_issues(
     return out
 
 
+def _placed_domain_extents(
+    domains: list[dict[str, Any]],
+    positions: Mapping[str, tuple[float, float]],
+) -> dict[str, Any]:
+    """Bounding box of each domain's placed part centres, and the boxes that intersect."""
+    boxes: list[dict[str, Any]] = []
+    for domain in domains:
+        points = [positions[ref] for ref in domain["refs"] if ref in positions]
+        if not points:
+            continue
+        xs, ys = zip(*points)
+        boxes.append(
+            {
+                "id": domain["id"],
+                "min_x_mm": round(min(xs), 2),
+                "min_y_mm": round(min(ys), 2),
+                "max_x_mm": round(max(xs), 2),
+                "max_y_mm": round(max(ys), 2),
+            }
+        )
+    overlapping = [
+        [first["id"], second["id"]]
+        for index, first in enumerate(boxes)
+        for second in boxes[index + 1 :]
+        if first["min_x_mm"] <= second["max_x_mm"]
+        and second["min_x_mm"] <= first["max_x_mm"]
+        and first["min_y_mm"] <= second["max_y_mm"]
+        and second["min_y_mm"] <= first["max_y_mm"]
+    ]
+    return {
+        "model": "axis_aligned_box_of_single_domain_part_centres",
+        "domains": boxes,
+        "overlapping_domain_pairs": overlapping,
+    }
+
+
+def ground_domain_placement_finding(
+    components,
+    ground_bridges=None,
+    *,
+    positions: Mapping[str, tuple[float, float]] | None = None,
+) -> dict[str, Any] | None:
+    """Report ground domains that placement neither separates nor spaces.
+
+    Returns ``None`` for a design with at most one ground domain (after
+    ``ground_bridges`` merging), so single-domain designs are unaffected.
+    The finding is a warning: the placement engine has no notion of ground
+    domains and the design cannot declare a clearance between them, so the
+    board must be reviewed by hand. *positions* (part centre per reference)
+    adds the measured extent of each domain on the proposed placement.
+    """
+    from .component_db import partition_ground_domains
+
+    partition = partition_ground_domains(components, ground_bridges)
+    domains = partition["domains"]
+    if len(domains) < 2:
+        return None
+
+    names = ", ".join(" + ".join(domain["ground_nets"]) for domain in domains)
+    spanning_refs = [item["ref"] for item in partition["spanning"]]
+    message = f"Design has {len(domains)} ground domains ({names})."
+    if spanning_refs:
+        shown = ", ".join(spanning_refs[:_MAX_LISTED_SPANNING_REFS])
+        more = len(spanning_refs) - _MAX_LISTED_SPANNING_REFS
+        message += f" {len(spanning_refs)} part(s) span two or more of them: {shown}"
+        message += f" and {more} more." if more > 0 else "."
+    message += (
+        " Automatic placement does not keep ground domains apart and the design declares no clearance"
+        " between them, so parts of different domains can be placed side by side."
+    )
+    finding: dict[str, Any] = {
+        "code": GROUND_DOMAIN_PLACEMENT_CODE,
+        "level": "warning",
+        "domain_count": len(domains),
+        "domains": [
+            {
+                "id": domain["id"],
+                "ground_nets": list(domain["ground_nets"]),
+                "part_count": len(domain["refs"]),
+                "refs": list(domain["refs"]),
+            }
+            for domain in domains
+        ],
+        "spanning_parts": [dict(item) for item in partition["spanning"]],
+        "unassigned_refs": list(partition["unassigned"]),
+        "placement_separates_domains": False,
+        "inter_domain_clearance_declared": False,
+    }
+    if positions is not None:
+        finding["placed_extents"] = _placed_domain_extents(domains, positions)
+        overlapping = len(finding["placed_extents"]["overlapping_domain_pairs"])
+        if overlapping:
+            message += f" On this placement the extents of {overlapping} domain pair(s) overlap."
+    finding["message"] = message
+    finding["suggestion"] = (
+        "Review the board by hand: group each domain, put the parts that span two domains on the boundary, "
+        "and enforce the required clearance and creepage in the KiCad design rules. If the grounds are "
+        "joined on purpose, declare them under ground_bridges."
+    )
+    return finding
+
+
+def ground_domain_placement_issues(compiled_ir: "DesignIR", components) -> list["ValidationIssue"]:
+    """Return the non-blocking ground-domain placement warning, if any.
+
+    Kept apart from :func:`placement_readiness_issues`, whose callers treat
+    every returned issue as a blocking error.
+    """
+    from .validator import ValidationIssue  # local import avoids cycle
+
+    finding = ground_domain_placement_finding(components, getattr(compiled_ir, "ground_bridges", None))
+    if finding is None:
+        return []
+    return [
+        ValidationIssue(
+            code=finding["code"],
+            level="warning",
+            ref="design",
+            mpn="",
+            message=finding["message"],
+            suggestion=finding["suggestion"],
+        )
+    ]
+
+
 __all__ = [
+    "GROUND_DOMAIN_PLACEMENT_CODE",
     "PlacementReadinessReport",
     "categorize_for_placement",
+    "ground_domain_placement_finding",
+    "ground_domain_placement_issues",
     "placement_readiness_issues",
 ]

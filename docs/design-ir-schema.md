@@ -223,6 +223,11 @@ Declared nets are treated as one domain, and each declaration is reported as
 net that no part uses is an error. Entries with fewer than two nets, without
 `reason`, or with unknown keys are rejected when the spec is normalized.
 
+Placement uses the same merged domains. A design that still has more than one
+ground domain gets the `ground-domains-not-separated` warning, because automatic
+placement does not keep domains apart
+([validation codes](validation-codes.md#ground-domains-in-placement)).
+
 ## Compilation
 
 The YAML spec is compiled to Design IR by `compile_design_ir()`:

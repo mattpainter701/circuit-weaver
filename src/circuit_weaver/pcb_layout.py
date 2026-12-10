@@ -24,6 +24,7 @@ from .placement_optimizer import (
     _position_values,
     optimize_placement,
 )
+from .placement_readiness import ground_domain_placement_finding
 
 _NATIVE_PLACE_BASE_TIMEOUT_SECONDS = 120
 _NATIVE_PLACE_SECONDS_PER_FOOTPRINT = 2
@@ -133,11 +134,29 @@ def _design_intent(spec: dict[str, Any] | None, footprints: list[dict], bounds: 
     return by_ref, constraints
 
 
+def _design_ground_bridges(spec: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """Return the ground joins a design declares; none without a design."""
+    if not isinstance(spec, dict):
+        return []
+    from .design_ir import normalize_design_spec
+
+    return list(normalize_design_spec(spec).ground_bridges)
+
+
 def _layout_review(placements: dict[str, dict], components: list[ComponentDef], constraints: list[dict],
-                   bounds: dict) -> dict[str, Any]:
+                   bounds: dict, *, ground_bridges: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """Report assembly readability separately from electrical/manufacturing approval."""
     connectors = []
     warnings = []
+    # Placement has no notion of ground domains. Say so whenever the board has
+    # more than one, instead of letting an interleaved isolated design pass silently.
+    domain_finding = ground_domain_placement_finding(
+        components, ground_bridges,
+        positions={ref: (row.get("courtyard_center_x_mm", row["x"]), row.get("courtyard_center_y_mm", row["y"]))
+                   for ref, row in placements.items()},
+    )
+    if domain_finding:
+        warnings.append(domain_finding["message"])
     edge_rules = {rule.get("target"): rule for rule in constraints if rule.get("edge")}
     for component in components:
         if component.category not in {"connector", "usb", "debug"}:
@@ -158,6 +177,7 @@ def _layout_review(placements: dict[str, dict], components: list[ComponentDef], 
     return {"status": "review_required" if warnings else "intent_specified",
             "connectors": connectors, "courtyard_area_ratio": round(occupied_ratio, 4),
             "warnings": warnings, "fabrication_ready": False,
+            **({"ground_domains": domain_finding} if domain_finding else {}),
             "scope": "Placement intent and readability only; "
                      "part-specific electrical and mechanical review remains required."}
 
@@ -362,6 +382,7 @@ def _place_pcb_once(
         bounds = inspection["bounds"]
         reference_gap_floor = _native_reference_gap_floor(inspection["footprints"])
         intent, constraints = _design_intent(design_spec, inspection["footprints"], bounds)
+        ground_bridges = _design_ground_bridges(design_spec)
         authored_constraints = constraints
         constraints = _center_constraints(constraints, inspection["footprints"], bounds)
         authored_gap = _design_min_component_gap(design_spec)
@@ -519,7 +540,8 @@ def _place_pcb_once(
         result["native_reference_gap_floor_mm"] = reference_gap_floor
         result["design_intent_sha256"] = (hashlib.sha256(json.dumps(design_spec, sort_keys=True).encode()).hexdigest()
                                            if design_spec is not None else None)
-        result["layout_review"] = _layout_review(placements, components, authored_constraints, bounds)
+        result["layout_review"] = _layout_review(placements, components, authored_constraints, bounds,
+                                                 ground_bridges=ground_bridges)
         with tempfile.TemporaryDirectory(prefix=".cw-place-", dir=destination.parent) as folder:
             staged = Path(folder) / destination.name
             snapshots = _prepare_settings(source, staged)

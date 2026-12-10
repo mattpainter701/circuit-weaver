@@ -2030,9 +2030,14 @@ def validate_design(
     # Sprint 41 — placement-readiness gate. Re-categorize validator
     # findings that block PCB placement into a hard-error category,
     # and append orphan-interface detections derived from the IR.
-    from .placement_readiness import placement_readiness_issues
+    from .placement_readiness import ground_domain_placement_issues, placement_readiness_issues
 
-    for issue in placement_readiness_issues(validator_results, compiled.ir, compiled.components):
+    # The ground-domain finding is a warning: it never blocks, but a design
+    # with isolated sections must not read as placement-ready without it.
+    for issue in (
+        *placement_readiness_issues(validator_results, compiled.ir, compiled.components),
+        *ground_domain_placement_issues(compiled.ir, compiled.components),
+    ):
         categories["placement_readiness"].append(
             ValidationMessage(
                 category="placement_readiness",
@@ -3035,6 +3040,7 @@ def _generate_artifacts_in_place(
     placement_ready_payload = {
         "ready": pr_summary["errors"] == 0,
         "blocking": [m.to_dict() for m in pr_category if m.level == "error"],
+        "warnings": [asdict(m) for m in pr_category if m.level == "warning"],
         "auto_repaired": repair_actions,
         "summary": pr_summary,
     }
@@ -3066,6 +3072,7 @@ def _generate_artifacts_in_place(
             config=PlacementConfig(strategy="balanced", iterations=2000, seed=0),
             constraints=list(getattr(compiled.ir, "pcb_constraints", []) or []),
             assembly_manifest=assembly_manifest,
+            ground_bridges=list(getattr(compiled.ir, "ground_bridges", []) or []),
         )
         result["placement_review"] = placement_review
         generated_paths = list(placement_review.get("generated_artifact_paths", {}).values())

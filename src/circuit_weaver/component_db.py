@@ -7,8 +7,9 @@ Keyed by MPN (manufacturer part number).
 
 import math
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
+from typing import Any
 
 from .evidence_policy import EVIDENCE_ID_PATTERN, validate_evidence_text
 
@@ -1627,6 +1628,82 @@ def infer_rail_returns(components: Iterable[ComponentDef]) -> dict[str, frozense
             if net and not is_ground_net(net):
                 returns.setdefault(str(net), set()).add(ground)
     return {rail: frozenset(grounds) for rail, grounds in returns.items()}
+
+
+def partition_ground_domains(
+    components: Iterable[ComponentDef],
+    ground_bridges: Iterable[Mapping[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Group a design's parts by ground domain, after merging declared bridges.
+
+    Every differently named ground net is its own domain; nets listed together
+    under ``ground_bridges`` count as one. A declaration naming a net that no
+    part uses merges nothing, matching the validation error for it. A part
+    belongs to the domain(s) of its own ground pins. A part without a ground
+    pin takes the domain(s) its other nets return to (:func:`infer_rail_returns`).
+
+    Returns ``domains`` (``id`` is the alphabetically first ground net,
+    ``ground_nets`` and the ``refs`` wired to exactly that domain),
+    ``spanning`` (parts wired to two or more domains, such as isolators and
+    isolated converters) and ``unassigned`` (no ground evidence at all).
+    """
+    components = list(components)
+    all_nets: set[str] = set()
+    for comp in components:
+        all_nets.update(str(net) for net in (*comp.pin_nets.values(), *comp.power_pins.values()) if net)
+        all_nets.update(str(net) for cap in comp.bypass_caps for net in (cap.net, cap.gnd_net) if net)
+        all_nets.update(str(net) for strap in comp.straps for net in (strap.net, strap.rail) if net)
+
+    parent: dict[str, str] = {}
+
+    def _find(net: str) -> str:
+        while parent.get(net, net) != net:
+            net = parent[net]
+        return net
+
+    for entry in ground_bridges or ():
+        nets = [str(net) for net in entry.get("nets", [])]
+        if len(nets) < 2 or any(net not in all_nets for net in nets):
+            continue
+        for other in nets[1:]:
+            parent[_find(other)] = _find(nets[0])
+
+    nets_by_root: dict[str, list[str]] = {}
+    for net in sorted(net for net in all_nets if is_ground_net(net)):
+        nets_by_root.setdefault(_find(net), []).append(net)
+    domain_id = {root: nets[0] for root, nets in nets_by_root.items()}
+    refs_by_domain: dict[str, list[str]] = {domain_id[root]: [] for root in nets_by_root}
+
+    rail_returns = infer_rail_returns(components)
+    spanning: list[dict[str, Any]] = []
+    unassigned: list[str] = []
+    for comp in components:
+        ref = str(comp.source_ref or comp.mpn or "")
+        if not ref or getattr(comp, "is_virtual_container", False):
+            continue
+        own = {domain_id[_find(ground)] for ground in component_ground_nets(comp)}
+        if not own:
+            own = {
+                domain_id[_find(ground)]
+                for net in (*comp.power_pins.values(), *comp.pin_nets.values())
+                if net
+                for ground in rail_returns.get(str(net), frozenset())
+            }
+        if len(own) == 1:
+            refs_by_domain[next(iter(own))].append(ref)
+        elif own:
+            spanning.append({"ref": ref, "domains": sorted(own)})
+        else:
+            unassigned.append(ref)
+
+    return {
+        "domains": [
+            {"id": domain_id[root], "ground_nets": nets, "refs": sorted(refs_by_domain[domain_id[root]])}
+            for root, nets in sorted(nets_by_root.items(), key=lambda item: domain_id[item[0]])
+        ],
+        "spanning": sorted(spanning, key=lambda item: item["ref"]),
+        "unassigned": sorted(unassigned),
+    }
 
 
 def decoupling_return_net(

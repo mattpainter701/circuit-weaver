@@ -577,6 +577,11 @@ The edge applies to the footprint envelope, with the configured board clearance.
 Determine the mating direction from the actual footprint drawing; a J reference
 alone cannot establish it. `layout_review` reports missing connector intent and
 sparse-board warnings separately from DRC and manufacturing approval.
+Placement does not keep ground domains apart. On a board with more than one
+ground net that is not joined under `ground_bridges`, `layout_review.ground_domains`
+lists the domains, the parts in each, the parts that span two, and whether the
+domains' extents overlap; the stage still succeeds
+([validation codes](validation-codes.md#ground-domains-in-placement)).
 Native placement uses the true courtyard center even when the library footprint
 origin is at a pin. Pad offsets and fixed coordinates are transformed between
 that center and the native origin; output retains native footprint coordinates.

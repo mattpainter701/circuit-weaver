@@ -347,8 +347,14 @@ def build_placement_context(
     constraints: list[dict[str, Any]] | None = None,
     constraint_evaluation: dict[str, Any] | None = None,
     placement_quality: dict[str, Any] | None = None,
+    review_warnings: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Return a deterministic context bundle for placement review agents."""
+    """Return a deterministic context bundle for placement review agents.
+
+    ``review_warnings`` are non-blocking findings the reviewer must weigh, such
+    as ground domains the optimizer did not keep apart. They never change the
+    review gate and the key is omitted when there are none.
+    """
     component_rows: list[dict[str, Any]] = []
     groups: dict[str, list[str]] = {}
     net_members: dict[str, list[str]] = {}
@@ -495,6 +501,7 @@ def build_placement_context(
             "blocker_count": len(review_blockers),
             "blockers": review_blockers,
         },
+        **({"review_warnings": list(review_warnings)} if review_warnings else {}),
     }
 
 
