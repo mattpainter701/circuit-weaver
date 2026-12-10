@@ -12,6 +12,7 @@
 - Validation reports any part that joins two ground domains (`ground-domain-bridge`): an error for a part Circuit Weaver added, a warning for one placed in the spec. Declare deliberate joins under `ground_bridges`. [Validation codes](docs/validation-codes.md#ground-domains)
 - A passive's explicit `footprint:` is kept in the compiled design instead of reverting to the default 0402 (resistors, capacitors) or 0805 (inductors) package. A package size in the value text now maps inductors at 0201 to 1210 and every passive at 1210.
 - The I2C pull-up check and `auto_repair` recognise resistors placed in the spec from an I2C line to a supply rail. Validation no longer reports a missing pull-up for them, and `auto_repair` no longer adds a second set. Pull-down, series and zero-ohm resistors still do not count.
+- The `rs485_transceiver` template takes `gnd_net` for its ground, decoupling and B-line bias, and `re_n_net` to drive RE_N separately from DE. `mode: receive_only` builds a listen-only node: DE and RE_N are tied to `gnd_net`, DI is an explicit no-connect unless `txd_net` is given, and no bias or termination is added unless requested. The half-duplex defaults, including `failsafe_bias: true`, are unchanged. [Templates](docs/templates.md#rs485_transceiver)
 
 ## [0.38.0] - 2026-11-25
 

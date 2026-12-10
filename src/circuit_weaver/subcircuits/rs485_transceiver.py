@@ -4,6 +4,12 @@ Generates a complete RS-485 half-duplex transceiver subcircuit with VCC
 decoupling, DE/RE_N control, optional 120R termination, and optional
 failsafe bias resistors.
 
+``mode: receive_only`` builds a listen-only node instead: the driver is
+permanently disabled (DE tied to ground), the receiver permanently enabled
+(RE_N tied to ground unless ``re_n_net`` is given), DI is left unconnected
+unless ``txd_net`` is given, and neither bias nor termination is added unless
+requested explicitly.
+
 Supports SP3485EN-L/TR (3.3V) and MAX485ESA+ (5V).
 """
 
@@ -26,6 +32,8 @@ from .base import (
 
 # Known RS-485 transceiver ICs
 RS485_TRANSCEIVER_IC_DATABASE = LegacyDBProxy("rs485_transceiver")  # backed by ic_data/*.json (Task 178)
+
+_MODES = ("half_duplex", "receive_only")
 
 
 class RS485TransceiverTemplate(SubcircuitTemplate):
@@ -56,6 +64,23 @@ class RS485TransceiverTemplate(SubcircuitTemplate):
             "description": "Supply rail net name",
         },
         {
+            "name": "gnd_net",
+            "type": "string",
+            "required": False,
+            "default": "GND",
+            "description": "Ground net of the transceiver's domain (decoupling and bias return here)",
+        },
+        {
+            "name": "mode",
+            "type": "string",
+            "required": False,
+            "default": "half_duplex",
+            "description": (
+                "half_duplex, or receive_only: driver permanently disabled, receiver enabled, "
+                "no bias or termination unless requested"
+            ),
+        },
+        {
             "name": "txd_net",
             "type": "string",
             "required": False,
@@ -71,7 +96,13 @@ class RS485TransceiverTemplate(SubcircuitTemplate):
             "name": "de_net",
             "type": "string",
             "required": False,
-            "description": "Driver enable net (active high, shared with RE_N for half-duplex)",
+            "description": "Driver enable net (active high, shared with RE_N unless re_n_net is set)",
+        },
+        {
+            "name": "re_n_net",
+            "type": "string",
+            "required": False,
+            "description": "Receiver enable net (active low); defaults to de_net, or to gnd_net in receive_only mode",
         },
         {
             "name": "bus_net_prefix",
@@ -92,7 +123,7 @@ class RS485TransceiverTemplate(SubcircuitTemplate):
             "type": "boolean",
             "required": False,
             "default": True,
-            "description": "Enable failsafe bias resistors (A pull-up, B pull-down)",
+            "description": "Enable failsafe bias resistors (A pull-up, B pull-down); default False in receive_only",
         },
     ]
 
@@ -103,6 +134,11 @@ class RS485TransceiverTemplate(SubcircuitTemplate):
             errors.append(
                 f"Unknown RS-485 transceiver '{ic_name}'. Supported: {', '.join(RS485_TRANSCEIVER_IC_DATABASE)}"
             )
+        mode = params.get("mode", "half_duplex")
+        if mode not in _MODES:
+            errors.append(f"Unknown RS-485 mode '{mode}'. Supported: {', '.join(_MODES)}")
+        elif mode == "receive_only" and params.get("de_net"):
+            errors.append("receive_only mode ties DE to gnd_net to disable the driver; remove de_net")
         return errors
 
     def generate(self, params: dict[str, Any]) -> SubcircuitResult:
@@ -114,23 +150,30 @@ class RS485TransceiverTemplate(SubcircuitTemplate):
             ic: str -- IC MPN (default: "SP3485EN-L/TR")
             ref: str -- reference designator (default: "U")
             vdd_net: str -- supply rail (default: "VDD_3P3")
+            gnd_net: str -- ground of the transceiver's domain (default: "GND")
+            mode: str -- "half_duplex" (default) or "receive_only"
             txd_net: str -- TXD net from MCU
             rxd_net: str -- RXD net to MCU
             de_net: str -- driver enable net (shared DE/RE_N for half-duplex)
+            re_n_net: str -- receiver enable net (default: de_net; gnd_net in receive_only)
             bus_net_prefix: str -- prefix for bus nets (default: "RS485")
             termination: bool -- 120R termination (default: False)
-            failsafe_bias: bool -- failsafe bias resistors (default: True)
+            failsafe_bias: bool -- failsafe bias resistors (default: True; False in receive_only)
         """
         ic_name = params.get("ic", "SP3485EN-L/TR")
         ic_db = RS485_TRANSCEIVER_IC_DATABASE.get(ic_name, RS485_TRANSCEIVER_IC_DATABASE["SP3485EN-L/TR"])
         ref = params.get("ref", "U")
         vdd_net = params.get("vdd_net", "VDD_3P3")
-        txd_net = params.get("txd_net", f"RS485_TXD_{ref}")
+        gnd_net = params.get("gnd_net", "GND")
+        receive_only = params.get("mode", "half_duplex") == "receive_only"
+        txd_net = params.get("txd_net", "" if receive_only else f"RS485_TXD_{ref}")
         rxd_net = params.get("rxd_net", f"RS485_RXD_{ref}")
-        de_net = params.get("de_net", f"RS485_DE_{ref}")
+        # A receive-only node holds DE low (driver off) and RE_N low (receiver on).
+        de_net = gnd_net if receive_only else params.get("de_net", f"RS485_DE_{ref}")
+        re_n_net = params.get("re_n_net", gnd_net if receive_only else de_net)
         bus_prefix = params.get("bus_net_prefix", "RS485")
         termination = params.get("termination", False)
-        failsafe_bias = params.get("failsafe_bias", True)
+        failsafe_bias = params.get("failsafe_bias", not receive_only)
 
         # ---- Net names (unique per instance) ----
         a_net = f"{bus_prefix}_A_{ref}"
@@ -139,23 +182,29 @@ class RS485TransceiverTemplate(SubcircuitTemplate):
         # ---- Power pins ----
         power_pins = {
             ic_db["pin_vcc"]: vdd_net,
-            ic_db["pin_gnd"]: "GND",
+            ic_db["pin_gnd"]: gnd_net,
         }
 
         # ---- Signal pin nets ----
-        # Half-duplex: DE and RE_N share the same control net
+        # Half-duplex: DE and RE_N share the same control net unless re_n_net
+        # separates them.
         pin_nets = {
-            ic_db["pin_di"]: txd_net,
             ic_db["pin_ro"]: rxd_net,
             ic_db["pin_de"]: de_net,
-            ic_db["pin_re_n"]: de_net,
+            ic_db["pin_re_n"]: re_n_net,
             ic_db["pin_a"]: a_net,
             ic_db["pin_b"]: b_net,
         }
+        no_connects: set[str] = set()
+        if txd_net:
+            pin_nets[ic_db["pin_di"]] = txd_net
+        else:
+            no_connects.add(str(ic_db["pin_di"]))
 
         # ---- Annotations ----
+        duplex = "receive-only (driver disabled)" if receive_only else "half-duplex"
         annotations = [
-            f"RS-485 {ic_name}: {ic_db['vdd']}V half-duplex, {ic_db['speed_mbps']}Mbps",
+            f"RS-485 {ic_name}: {ic_db['vdd']}V {duplex}, {ic_db['speed_mbps']}Mbps",
             f"Failsafe bias: {'390R pull-up A, 390R pull-down B' if failsafe_bias else 'none'}",
             f"Termination: {'120R A-B' if termination else 'none'}",
         ]
@@ -174,6 +223,7 @@ class RS485TransceiverTemplate(SubcircuitTemplate):
             bypass_caps=[],
             straps=[],
             annotations=annotations,
+            explicit_no_connects=no_connects,
         )
         ic_comp.source_ref = ref
 
@@ -211,7 +261,7 @@ class RS485TransceiverTemplate(SubcircuitTemplate):
             BypassCap(
                 "C_VCC",
                 vdd_net,
-                "GND",
+                gnd_net,
                 format_capacitance(calc.require_selection(decoupling).value),
                 FP_0402C,
                 role="decoupling",
@@ -272,7 +322,7 @@ class RS485TransceiverTemplate(SubcircuitTemplate):
         # Failsafe values are topology-sensitive.  Until a datasheet record is
         # present, retain the legacy value only as a declared bounded fallback.
         if failsafe_bias:
-            for suffix, pin, rail in (("a", a_net, vdd_net), ("b", b_net, "GND")):
+            for suffix, pin, rail in (("a", a_net, vdd_net), ("b", b_net, gnd_net)):
                 bias_record = retain(
                     calc.bounded_fallback_scalar(
                         target=f"param:{ref}.interface.bias_{suffix}",
@@ -297,21 +347,20 @@ class RS485TransceiverTemplate(SubcircuitTemplate):
                 )
 
         # ---- Boundary ports ----
-        ports = [
-            BoundaryPort(vdd_net, "input"),
-            BoundaryPort("GND", "passive"),
-            BoundaryPort(txd_net, "input"),
-            BoundaryPort(rxd_net, "output"),
-            BoundaryPort(de_net, "input"),
-            BoundaryPort(a_net, "bidirectional"),
-            BoundaryPort(b_net, "bidirectional"),
-        ]
+        ports = [BoundaryPort(vdd_net, "input"), BoundaryPort(gnd_net, "passive")]
+        if txd_net:
+            ports.append(BoundaryPort(txd_net, "input"))
+        ports.append(BoundaryPort(rxd_net, "output"))
+        for control in dict.fromkeys((de_net, re_n_net)):
+            if control != gnd_net:
+                ports.append(BoundaryPort(control, "input"))
+        ports.extend([BoundaryPort(a_net, "bidirectional"), BoundaryPort(b_net, "bidirectional")])
 
         return SubcircuitResult(
             components=[ic_comp],
             boundary_ports=ports,
             annotations=[
-                f"RS-485 {ic_name}: {vdd_net} ({ic_db['vdd']}V) half-duplex, "
+                f"RS-485 {ic_name}: {vdd_net} ({ic_db['vdd']}V) {duplex}, "
                 f"{'failsafe biased' if failsafe_bias else 'no bias'}, "
                 f"{'terminated' if termination else 'unterminated'}",
             ],
