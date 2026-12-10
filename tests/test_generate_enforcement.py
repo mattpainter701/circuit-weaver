@@ -19,6 +19,7 @@ Policy lock-in:
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -160,3 +161,34 @@ def test_deterministic_verdict_across_runs(tmp_path: Path, monkeypatch: pytest.M
         generate_artifacts(spec, output_dir=tmp_path / "run1")
     with pytest.raises(ValueError):
         generate_artifacts(spec, output_dir=tmp_path / "run2", require_valid=False)
+
+
+def test_ungated_generate_writes_blocking_readiness_findings(tmp_path: Path):
+    """With both gates off, a placement-readiness error is reported, not a crash.
+
+    ``placement_readiness.json`` lists blocking findings. Building that list
+    called a method the finding type does not have, so the only run in which
+    the list is non-empty ended in AttributeError.
+    """
+    spec = {
+        "project": "Ungated_Readiness",
+        "connectors": [
+            {"type": "connector", "ic": "PIN_HEADER_2P", "ref": "J1", "section": "io",
+             "signal_nets": "LONELY,GND", "decoupling": False},
+            {"type": "connector", "ic": "PIN_HEADER_2P", "ref": "J2", "section": "io",
+             "signal_nets": "OTHER,GND", "decoupling": False},
+        ],
+    }
+    out = tmp_path / "ungated"
+    try:
+        generate_artifacts(spec, output_dir=out, require_valid=False, readiness_gate=False, export_svg=False)
+    except AttributeError:
+        raise
+    except Exception:
+        # A later gate (for example final KiCad ERC) may still reject the design; the
+        # readiness payload is written before it. Only the crash is under test.
+        pass
+    payload = json.loads((out / "placement_readiness.json").read_text(encoding="utf-8"))
+    assert payload["ready"] is False
+    assert {item["code"] for item in payload["blocking"]} >= {"single-pin-net"}
+

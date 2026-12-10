@@ -3039,7 +3039,7 @@ def _generate_artifacts_in_place(
     }
     placement_ready_payload = {
         "ready": pr_summary["errors"] == 0,
-        "blocking": [m.to_dict() for m in pr_category if m.level == "error"],
+        "blocking": [asdict(m) for m in pr_category if m.level == "error"],
         "warnings": [asdict(m) for m in pr_category if m.level == "warning"],
         "auto_repaired": repair_actions,
         "summary": pr_summary,
