@@ -728,6 +728,8 @@ class SubcircuitTemplate(ABC):
             "power_pins_extra",
             "interfaces",
             "terminal",
+            # Per-part switch for automatic decoupling, valid on every block.
+            "decoupling",
         }
         unknown = [k for k in params if k not in known and k not in framework_passthrough]
         if unknown:

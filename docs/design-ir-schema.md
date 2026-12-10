@@ -83,6 +83,9 @@ class DesignIR:
     ground_bridges: list[dict[str, Any]]
     # Deliberate joins between ground domains (see below)
 
+    decoupling: dict[str, Any]
+    # Design default for automatic decoupling (see below)
+
     components_db: str      # project-local part registry, as authored
     source_path: str        # runtime only: where the spec was loaded from
 ```
@@ -288,6 +291,42 @@ so one capacitor on a rail shared by five parts covers one of them and the
 other four still get an automatic capacitor. The full matching rule is under
 [decoupling](validation-codes.md#decoupling); validation lists each match as
 `decoupling-explicit`.
+
+### Switching it off (`decoupling: false`)
+
+To place a part's decoupling capacitors yourself, switch the automatic ones
+off on that block, or for the whole design with a block able to switch them
+back on:
+
+```yaml
+decoupling: false              # design default; same as {auto: false}
+
+digital:
+  - ic: MY_LOGIC_IC
+    ref: U1                    # no automatic capacitors (design default)
+    power_pins_extra: {"1": VDD_3P3, "8": GND}
+  - ic: MY_LOGIC_IC
+    ref: U2
+    decoupling: true           # this part keeps its automatic capacitors
+    power_pins_extra: {"1": VDD_3P3, "8": GND}
+```
+
+- `decoupling` on a block is `true` or `false` and works on component and
+  template blocks alike. It is the same key the `connector` template uses for
+  its input capacitor.
+- A block's own value wins over the design default. Without either, automatic
+  decoupling is on.
+- Only capacitors of the automatic pass are affected, including the bulk
+  capacitor of a part with three or more rails. Capacitors that a template
+  builds or that a part's catalog entry lists stay.
+- A part that is switched off is still checked. Decoupling coverage reports
+  each supply pin until a capacitor of the design is matched to that part, one
+  capacitor per part on the rail: a single capacitor does not pass five parts.
+  Such parts are matched before parts that still have automatic decoupling.
+- A value that is not a boolean is an error: `decoupling-option` on a block,
+  and a rejected spec at the design level, as is an unknown key in the mapping.
+- At the top level a list named `decoupling` is a category of blocks, like any
+  other category name.
 
 ## Compilation
 

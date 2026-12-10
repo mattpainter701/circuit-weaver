@@ -628,6 +628,21 @@ def _validate_block_definitions(ir: DesignIR) -> tuple[list[ValidationMessage], 
             )
         seen_refs.add(block.ref)
 
+        decoupling_choice = block.params.get("decoupling")
+        if decoupling_choice is not None and not isinstance(decoupling_choice, bool):
+            # Only a real boolean switches automatic decoupling; say so rather
+            # than leave a mistyped value silently without effect.
+            electrical.append(
+                ValidationMessage(
+                    category="electrical",
+                    code="decoupling-option",
+                    level="error",
+                    subject=block.ref or block.id,
+                    message=f"'decoupling' must be true or false, got {decoupling_choice!r}",
+                    suggestion="Write 'decoupling: false' to place this part's decoupling capacitors yourself.",
+                )
+            )
+
         if block.kind == "template":
             if not block.template_type:
                 structural.append(

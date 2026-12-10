@@ -11,17 +11,22 @@ import copy
 import json
 from pathlib import Path
 
+import pytest
+
 from circuit_weaver.assembly_manifest import build_assembly_manifest
 from circuit_weaver.component_db import (
     BypassCap,
     ComponentDef,
+    DecouplingPolicy,
     PassiveRecommendation,
     PinDef,
     auto_generate_bypass_caps,
     explicit_decoupling_allocation,
 )
+from circuit_weaver.design_ir import design_ir_to_spec, normalize_design_spec
 from circuit_weaver.design_loader import compile_design_ir
 from circuit_weaver.dispatcher import _load_spec_file, spec_to_yaml_text, validate_design
+from circuit_weaver.project_spec import resolve_project_spec
 from circuit_weaver.validator import run_validation_checks
 
 FP_0402 = "Capacitor_SMD:C_0402_1005Metric"
@@ -393,3 +398,186 @@ def test_a_spec_capacitor_resolves_an_ambiguous_decoupling_return(tmp_path, monk
     assert [m["subject"] for m in _messages(unresolved, "decoupling-return-unresolved")] == ["U1"]
     assert not _messages(resolved, "decoupling-return-unresolved")
     assert [m["subject"] for m in _messages(resolved, "decoupling-explicit")] == ["U1"]
+
+
+# --------------------------------------------------------------------------
+# decoupling: false, per part and per design
+# --------------------------------------------------------------------------
+
+OFF = DecouplingPolicy(auto=False)
+
+
+def _decoupling_issues(components: list[ComponentDef]) -> list[tuple[str, str]]:
+    result = next(result for result in run_validation_checks(components) if result.code == "decoupling")
+    return [(issue.ref, issue.message) for issue in result.issues]
+
+
+def test_a_part_switched_off_gets_no_capacitor_and_is_reported_until_covered():
+    alone = [_ic("U1", decoupling_policy=OFF)]
+    covered = [_ic("U1", decoupling_policy=OFF), _cap("C1")]
+
+    assert _auto_caps(alone) == {"U1": []}
+    issues = _decoupling_issues(alone)
+    assert [ref for ref, _message in issues] == ["U1"]
+    assert "VDD_3P3" in issues[0][1] and "switched off" in issues[0][1]
+
+    assert _auto_caps(covered) == {"U1": []}
+    assert _decoupling_issues(covered) == []
+
+
+def test_a_part_switched_off_is_matched_before_the_others():
+    components = [_ic("U1"), _ic("U2", decoupling_policy=OFF), _cap("C1")]
+
+    assert _auto_caps(components) == {"U1": [("VDD_3P3", "GND", "100nF")], "U2": []}
+    assert _decoupling_issues(components) == []
+
+
+def test_one_capacitor_does_not_pass_five_parts_switched_off():
+    components = [_ic(f"U{index}", decoupling_policy=OFF) for index in range(1, 6)] + [_cap("C1")]
+
+    assert all(caps == [] for caps in _auto_caps(components).values())
+    assert [ref for ref, _message in _decoupling_issues(components)] == ["U2", "U3", "U4", "U5"]
+
+
+def test_a_bulk_capacitor_does_not_cover_a_part_switched_off():
+    components = [_ic("U1", decoupling_policy=OFF), _cap("C1", value="10uF")]
+
+    assert [ref for ref, _message in _decoupling_issues(components)] == ["U1"]
+
+
+def test_switching_off_keeps_catalog_capacitors_and_skips_the_bulk_capacitor():
+    catalog = BypassCap("1", "VDD_3P3", "GND", "100nF", FP_0402)
+    rails = ("VDD_3P3", "VDD_1P8", "VDD_1P2")
+    component = _ic("U1", rails=rails, bypass_caps=[catalog], decoupling_policy=OFF)
+
+    assert _auto_caps([component]) == {"U1": [("VDD_3P3", "GND", "100nF")]}
+    assert component.bypass_caps == [catalog]
+    # The catalog capacitor covers its rail; the other two are reported.
+    assert sorted(message.split(" ")[0] for _ref, message in _decoupling_issues([component])) == [
+        "VDD_1P2",
+        "VDD_1P8",
+    ]
+
+
+def test_switching_off_holds_through_the_assembly_manifest_pass():
+    components = [_ic("U1", decoupling_policy=OFF), _ic("U2")]
+
+    manifest = build_assembly_manifest(components)
+
+    # Only U2's automatic capacitor; the manifest pass adds none for U1.
+    assert len([item for item in manifest.items if item.reference.startswith("C")]) == 1
+
+
+def test_block_decoupling_false_switches_off_that_part_only(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    spec = _design([], digital=[_logic("U1", "OUT_1"), _logic("U2", "OUT_2", decoupling=False)])
+    loaded = _load(tmp_path, spec)
+
+    compiled = compile_design_ir(copy.deepcopy(loaded), use_kicad=False)
+    report = _validate(loaded)
+
+    assert _own_caps(compiled) == {"U1": [("VDD_3P3", "100nF", FP_0402)], "U2": []}
+    assert [m["subject"] for m in _messages(report, "decoupling")] == ["U2"]
+    assert not _messages(report, "decoupling-return-unresolved")
+
+    spec["passives"] = [_spec_cap("C1")]
+    covered = _validate(_load(tmp_path, spec))
+    compiled = compile_design_ir(_load(tmp_path, spec), use_kicad=False)
+
+    # The one capacitor goes to the part that depends on it, not to U1.
+    assert _own_caps(compiled) == {"U1": [("VDD_3P3", "100nF", FP_0402)], "U2": []}
+    assert not _messages(covered, "decoupling")
+    assert [m["subject"] for m in _messages(covered, "decoupling-explicit")] == ["U2"]
+
+
+@pytest.mark.parametrize("declared", [False, {"auto": False}])
+def test_design_decoupling_false_is_the_default_a_part_can_override(tmp_path, monkeypatch, declared):
+    monkeypatch.chdir(tmp_path)
+    spec = _design(
+        [],
+        decoupling=declared,
+        digital=[_logic("U1", "OUT_1"), _logic("U2", "OUT_2", decoupling=True)],
+    )
+    loaded = _load(tmp_path, spec)
+
+    compiled = compile_design_ir(copy.deepcopy(loaded), use_kicad=False)
+    report = _validate(loaded)
+
+    assert _own_caps(compiled) == {"U1": [], "U2": [("VDD_3P3", "100nF", FP_0402)]}
+    assert [m["subject"] for m in _messages(report, "decoupling")] == ["U1"]
+
+
+def test_design_decoupling_declaration_is_validated():
+    for bad in ("off", 0, {"auto": "no"}, {"automatic": False}):
+        with pytest.raises((TypeError, ValueError)):
+            normalize_design_spec(_design([], decoupling=bad))
+
+
+def test_block_decoupling_must_be_a_boolean(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    spec = _design([], digital=[_logic("U1", "OUT_1", decoupling="false"), _logic("U2", "OUT_2")])
+    loaded = _load(tmp_path, spec)
+
+    compiled = compile_design_ir(copy.deepcopy(loaded), use_kicad=False)
+    report = _validate(loaded)
+
+    # A mistyped value changes nothing and is an error, never a silent switch.
+    assert _own_caps(compiled)["U1"] == [("VDD_3P3", "100nF", FP_0402)]
+    assert [(m["subject"], m["level"]) for m in _messages(report, "decoupling-option")] == [("U1", "error")]
+    assert not report["valid"]
+
+
+def test_design_decoupling_round_trips_through_canonical_spec():
+    canonical = design_ir_to_spec(normalize_design_spec(_design([], decoupling=False)))
+
+    assert canonical["decoupling"] == {"auto": False}
+    assert normalize_design_spec(canonical).decoupling == {"auto": False}
+    assert "decoupling" not in design_ir_to_spec(normalize_design_spec(_design([])))
+
+
+def test_a_category_named_decoupling_is_still_a_category(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    spec = _design([])
+    del spec["passives"]
+    spec["decoupling"] = [_spec_cap("C1"), _spec_cap("C2")]
+
+    compiled = compile_design_ir(_load(tmp_path, spec), use_kicad=False)
+
+    assert compiled.ir.decoupling == {}
+    assert {c.source_ref: c.functional_section for c in compiled.components if c.ref_prefix == "C"} == {
+        "C1": "decoupling",
+        "C2": "decoupling",
+    }
+    assert _own_caps(compiled) == {"U1": [], "U2": []}
+
+
+def test_template_block_takes_decoupling_false_and_keeps_its_own_capacitors():
+    block = {"type": "ldo", "ref": "U1", "vin": 5, "vout": 3.3}
+
+    def _compile(**extra):
+        spec = {"project": "CW_Test_Template_Decoupling", "auto_repair": False, "power": [dict(block, **extra)]}
+        report = validate_design(spec, check_determinism=False, use_kicad=False, check_native_export=False).to_dict()
+        regulator = compile_design_ir(spec, use_kicad=False).components[0]
+        return regulator, report
+
+    default, _report = _compile()
+    switched_off, report = _compile(decoupling=False)
+
+    template_caps = [cap for cap in default.bypass_caps if cap.pin != "auto"]
+    assert template_caps and [cap for cap in default.bypass_caps if cap.pin == "auto"]
+    assert switched_off.bypass_caps == template_caps
+    assert not _messages(report, "template-param")
+    assert not _messages(report, "decoupling")
+
+
+def test_a_spec_resolved_without_the_canonical_step_honours_design_decoupling():
+    spec = {
+        "project": "CW_Test_Direct_Resolve",
+        "decoupling": False,
+        "power": [{"type": "ldo", "ref": "U1", "vin": 5, "vout": 3.3}],
+    }
+
+    components, _metadata = resolve_project_spec(spec, use_kicad=False)
+
+    assert components[0].decoupling_policy == OFF
+    assert auto_generate_bypass_caps(components) == 0

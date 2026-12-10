@@ -190,6 +190,19 @@ def infer_pin_roles_from_pins(pins: list["PinDef"]) -> dict[str, str]:
     return out
 
 
+@dataclass(frozen=True)
+class DecouplingPolicy:
+    """What the design spec states about automatic decoupling for one part.
+
+    The policy travels on the part itself because the automatic pass runs
+    more than once (design compilation, assembly manifest) and only the first
+    run can see the spec. ``auto`` False means the pass adds no capacitor for
+    the part; capacitors from the part's catalog entry or template stay.
+    """
+
+    auto: bool = True
+
+
 @dataclass
 class BypassCap:
     """A bypass/decoupling capacitor required by an IC."""
@@ -666,6 +679,9 @@ class ComponentDef:
     bypass_caps: list[BypassCap] = field(default_factory=list)
     straps: list[StrapConfig] = field(default_factory=list)
     recommended_bypass: list[dict] = field(default_factory=list)  # optional datasheet-driven bypass policy
+    # Design-spec control of the automatic decoupling pass (``decoupling:`` on
+    # the block or the design). None: nothing stated, the defaults apply.
+    decoupling_policy: DecouplingPolicy | None = None
     # Manufacturer-owned evidence surfaced in placement_review_context.json.
     # These fields deliberately live on the component record so custom
     # registries and data-driven topology definitions can provide the same
@@ -1789,6 +1805,12 @@ def _auto_bypass_candidate(comp: ComponentDef) -> bool:
     return is_power_ic or len(comp.pins) >= _AUTO_BYPASS_MIN_PINS
 
 
+def automatic_decoupling_enabled(comp: ComponentDef) -> bool:
+    """Return False when the design switched automatic decoupling off for *comp*."""
+    policy = comp.decoupling_policy
+    return policy is None or policy.auto
+
+
 def spec_rail_capacitors(components: Iterable[ComponentDef]) -> list[tuple[ComponentDef, str, str]]:
     """List ``(capacitor, rail, ground)`` for capacitors the design itself places.
 
@@ -1857,10 +1879,11 @@ def explicit_decoupling_allocation(components: Iterable[ComponentDef]) -> dict[t
     the other four are still decoupled automatically.
 
     Each capacitor, in reference order, goes to the first unserved part in this
-    order: parts in the capacitor's own section, parts with no support
-    capacitor of their own on that rail, then reference order. The result
-    depends only on the design as authored, never on capacitors this module
-    added, so repeated passes agree.
+    order: parts whose automatic decoupling the design switched off (they
+    depend on the design's capacitors), parts in the capacitor's own section,
+    parts with no support capacitor of their own on that rail, then reference
+    order. The result depends only on the design as authored, never on
+    capacitors this module added, so repeated passes agree.
     """
     components = list(components)
     capacitors = spec_rail_capacitors(components)
@@ -1875,6 +1898,10 @@ def explicit_decoupling_allocation(components: Iterable[ComponentDef]) -> dict[t
             continue
         for rail in {str(net) for net in comp.power_pins.values() if net and not is_ground_net(net)}:
             window = _explicit_decoupling_window(comp, rail)
+            if window is None and not automatic_decoupling_enabled(comp):
+                # Nothing is synthesized for this part either way; the design's
+                # capacitor is still held to the default decoupling range.
+                window = _AUTO_BYPASS_WINDOW_F
             if window is not None:
                 wanting.setdefault(rail, []).append((index, comp, window[0], window[1]))
 
@@ -1900,7 +1927,13 @@ def explicit_decoupling_allocation(components: Iterable[ComponentDef]) -> dict[t
             index, part = item
             same_section = bool(section) and (part.functional_section or "").strip().casefold() == section
             has_own = any(cap.net == rail and cap.pin != "auto" for cap in part.bypass_caps)
-            return (not same_section, has_own, _natural_ref_key(_ref(part)), index)
+            return (
+                automatic_decoupling_enabled(part),
+                not same_section,
+                has_own,
+                _natural_ref_key(_ref(part)),
+                index,
+            )
 
         _index, chosen = min(candidates, key=_preference)
         allocation[(id(chosen), rail)] = capacitor
@@ -1919,7 +1952,7 @@ def unresolved_decoupling_returns(components: list[ComponentDef]) -> list[tuple[
     explicit = explicit_decoupling_allocation(components)
     unresolved: list[tuple[ComponentDef, str, list[str]]] = []
     for comp in components:
-        if not _auto_bypass_candidate(comp):
+        if not _auto_bypass_candidate(comp) or not automatic_decoupling_enabled(comp):
             continue
         covered = {cap.net for cap in comp.bypass_caps}
         for rail in sorted({net for net in comp.power_pins.values() if net and not is_ground_net(net)}):
@@ -2119,6 +2152,10 @@ def auto_generate_bypass_caps(components: list[ComponentDef]) -> int:
     explicit = explicit_decoupling_allocation(components)
     for comp in components:
         if not _auto_bypass_candidate(comp):
+            continue
+        # ``decoupling: false`` in the design: the designer places this part's
+        # capacitors. Decoupling coverage still checks that they exist.
+        if not automatic_decoupling_enabled(comp):
             continue
 
         # Collect unique non-ground power nets. Every ground-named net (``GND``,
