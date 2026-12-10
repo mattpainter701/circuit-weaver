@@ -449,7 +449,10 @@ def _normalize_block(raw: dict[str, Any], *, default_section: str, index: int) -
         # (pin_map, pin_nets_extra, power_pins_extra, no_connects,
         # pinout_verified). Stash any of these in params so they round-
         # trip through the canonical IR and reach _resolve_component.
+        # An explicit ``footprint`` must reach passive inference too, or a
+        # bare R/C/L silently falls back to its default package.
         _COMPONENT_PIN_OVERRIDES = (
+            "footprint",
             "pin_map",
             "pin_nets_extra",
             "power_pins_extra",

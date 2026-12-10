@@ -10,6 +10,7 @@
 - Automatic decoupling returns each capacitor to the ground of the same part, so parts in isolated domains (`GND_ISO`, `VDD_3P3_ISO`) are no longer decoupled to `GND` across the barrier. Ground nets such as `GND_ISO` or `PGND` declared through `power_pins_extra` are no longer decoupled as supply rails. When the return cannot be determined, the capacitor is withheld and validation reports `decoupling-return-unresolved`. Catalog support capacitors and straps follow a part's remapped ground.
 - Decoupling coverage counts only a capacitor that returns to the part's own ground for that rail. A capacitor to another ground domain or on another rail of the same part no longer produces a pass.
 - Validation reports any part that joins two ground domains (`ground-domain-bridge`): an error for a part Circuit Weaver added, a warning for one placed in the spec. Declare deliberate joins under `ground_bridges`. [Validation codes](docs/validation-codes.md#ground-domains)
+- A passive's explicit `footprint:` is kept in the compiled design instead of reverting to the default 0402 (resistors, capacitors) or 0805 (inductors) package. A package size in the value text now maps inductors at 0201 to 1210 and every passive at 1210.
 
 ## [0.38.0] - 2026-11-25
 

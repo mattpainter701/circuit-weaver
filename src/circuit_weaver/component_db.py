@@ -1455,15 +1455,36 @@ def parse_bom_csv(csv_path: str) -> list[BomRow]:
 
 # Footprint inference from value string
 _PASSIVE_FOOTPRINT_MAP = {
-    "0201": {"C": "Capacitor_SMD:C_0201_0603Metric", "R": "Resistor_SMD:R_0201_0603Metric"},
-    "0402": {"C": "Capacitor_SMD:C_0402_1005Metric", "R": "Resistor_SMD:R_0402_1005Metric"},
-    "0603": {"C": "Capacitor_SMD:C_0603_1608Metric", "R": "Resistor_SMD:R_0603_1608Metric"},
+    "0201": {
+        "C": "Capacitor_SMD:C_0201_0603Metric",
+        "R": "Resistor_SMD:R_0201_0603Metric",
+        "L": "Inductor_SMD:L_0201_0603Metric",
+    },
+    "0402": {
+        "C": "Capacitor_SMD:C_0402_1005Metric",
+        "R": "Resistor_SMD:R_0402_1005Metric",
+        "L": "Inductor_SMD:L_0402_1005Metric",
+    },
+    "0603": {
+        "C": "Capacitor_SMD:C_0603_1608Metric",
+        "R": "Resistor_SMD:R_0603_1608Metric",
+        "L": "Inductor_SMD:L_0603_1608Metric",
+    },
     "0805": {
         "C": "Capacitor_SMD:C_0805_2012Metric",
         "R": "Resistor_SMD:R_0805_2012Metric",
         "L": "Inductor_SMD:L_0805_2012Metric",
     },
-    "1206": {"C": "Capacitor_SMD:C_1206_3216Metric", "R": "Resistor_SMD:R_1206_3216Metric"},
+    "1206": {
+        "C": "Capacitor_SMD:C_1206_3216Metric",
+        "R": "Resistor_SMD:R_1206_3216Metric",
+        "L": "Inductor_SMD:L_1206_3216Metric",
+    },
+    "1210": {
+        "C": "Capacitor_SMD:C_1210_3225Metric",
+        "R": "Resistor_SMD:R_1210_3225Metric",
+        "L": "Inductor_SMD:L_1210_3225Metric",
+    },
 }
 
 
