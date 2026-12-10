@@ -1798,6 +1798,22 @@ def build_display_driver(ic_data: dict, params: dict[str, Any]) -> SubcircuitRes
     )
 
 
+def _polar_pin(ic_data: dict, pins: list[PinDef], role: str, name: str, ic_name: str) -> str:
+    """Return the pin number of a two-terminal polar part's anode or cathode.
+
+    The number comes from the part data (``pin_roles``, else the pin named
+    ``A`` / ``K``), never from the role letter: pin numbers have to equal the
+    footprint's pad numbers, which for a diode or LED are 1 and 2.
+    """
+    number = _pin_role(ic_data, role)
+    known = {str(pin.number) for pin in pins}
+    if number is None:
+        number = next((str(pin.number) for pin in pins if str(pin.name).upper() == name), None)
+    if number is None or number not in known:
+        raise ValueError(f"{ic_name}: part data does not identify the {role} pin")
+    return number
+
+
 def build_passive_diode(ic_data: dict, params: dict[str, Any]) -> SubcircuitResult:
     """Build a passive diode/LED without IC power-pin requirements."""
     ic_name = params.get("ic", ic_data.get("_mpn", "1N4148W"))
@@ -1805,6 +1821,9 @@ def build_passive_diode(ic_data: dict, params: dict[str, Any]) -> SubcircuitResu
     anode_net = params.get("anode_net", params.get("a_net", f"A_{ref}"))
     cathode_net = params.get("cathode_net", params.get("k_net", f"K_{ref}"))
     label = "LED" if ic_data.get("topology") == "led" else "Diode"
+    pins = _pins_from_data(ic_data)
+    anode_pin = _polar_pin(ic_data, pins, "anode", "A", ic_name)
+    cathode_pin = _polar_pin(ic_data, pins, "cathode", "K", ic_name)
     comp = ComponentDef(
         mpn=ic_name,
         ref_prefix="D",
@@ -1812,8 +1831,8 @@ def build_passive_diode(ic_data: dict, params: dict[str, Any]) -> SubcircuitResu
         footprint=ic_data.get("footprint", ""),
         description=ic_data.get("description", ""),
         category="passive",
-        pins=_pins_from_data(ic_data),
-        pin_nets={"A": anode_net, "K": cathode_net},
+        pins=pins,
+        pin_nets={anode_pin: anode_net, cathode_pin: cathode_net},
         annotations=[f"{label} {ic_name}: {anode_net} -> {cathode_net}"],
     )
     comp.source_ref = ref
