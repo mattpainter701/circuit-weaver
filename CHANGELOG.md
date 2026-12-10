@@ -5,6 +5,10 @@
 - Analyze imported KiCad 10 boards with named nets and read Altium manufacturing sets with inner planes and split drill files. Circuit Weaver reports unavailable profile dimensions explicitly and omits KiCad history snapshots from import.
 - Run native ERC, DRC, and schematic parity on a KiCad import and export routing-only PNGs for review. [Imported board verification](docs/imported-board-verification.md)
 
+### Added
+
+- `validate` accepts `--json` to print the report as one JSON document regardless of terminal color support, with `--detailed-score` and `--enhanced` results included in the same document. [CLI reference](docs/cli-reference.md#validate)
+
 ### Fixed
 
 - Automatic decoupling returns each capacitor to the ground of the same part, so parts in isolated domains (`GND_ISO`, `VDD_3P3_ISO`) are no longer decoupled to `GND` across the barrier. Ground nets such as `GND_ISO` or `PGND` declared through `power_pins_extra` are no longer decoupled as supply rails. When the return cannot be determined, the capacitor is withheld and validation reports `decoupling-return-unresolved`. Catalog support capacitors and straps follow a part's remapped ground.

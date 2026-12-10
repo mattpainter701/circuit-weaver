@@ -4128,6 +4128,13 @@ def main() -> None:
         default=False,
         help="Run enhanced validation with cross-reference audit (thermal, SI, power budget)",
     )
+    validate_p.add_argument(
+        "--json",
+        dest="json_output",
+        action="store_true",
+        default=False,
+        help="Print one JSON report, including any --detailed-score or --enhanced results",
+    )
 
     patch_p = subparsers.add_parser("apply-patch", help="Apply a transactional patch to a design spec")
     patch_p.add_argument("spec", help="Path to YAML/JSON design spec")
@@ -5048,6 +5055,28 @@ def _main_dispatch(args, log_workflow_step):  # noqa: C901  # large CLI dispatch
                 error_count=len(error_msgs),
                 warning_count=len(warning_msgs),
             )
+        if getattr(args, "json_output", False):
+            payload = report.to_dict()
+            exit_code = 0 if report.valid else 2
+            if detailed_score or getattr(args, "enhanced", False):
+                compiled = _run_with_stderr_capture(lambda: compile_design_ir(spec, enrich_parts=args.enrich_parts))
+            if detailed_score:
+                from .design_scorer import score_design_comprehensive
+
+                score = _run_with_stderr_capture(lambda: score_design_comprehensive(compiled.ir))
+                payload["detailed_score"] = score.to_dict()
+            if getattr(args, "enhanced", False):
+                from .cross_reference_validator import run_cross_reference_audit
+
+                xref_results = _run_with_stderr_capture(
+                    lambda: run_cross_reference_audit(compiled.components, spec=spec)
+                )
+                payload["cross_reference"] = [xr.to_dict() for xr in xref_results]
+                if any(i.level == "error" for xr in xref_results for i in xr.issues):
+                    exit_code = 2
+            _print_json(payload)
+            raise SystemExit(exit_code)
+
         # Print as colored text only if --verbose or if color is always/auto with TTY support
         if verbose or (color in ("always", "auto") and _color_support(color)):
             use_color = _color_support(color)
