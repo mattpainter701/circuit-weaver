@@ -198,18 +198,22 @@
     "power_rails": {},
     "pins": [
       {
-        "number": "A",
+        "number": "2",
         "name": "A",
         "type": "passive",
         "side": "R"
       },
       {
-        "number": "K",
+        "number": "1",
         "name": "K",
         "type": "passive",
         "side": "L"
       }
     ],
+    "pin_roles": {
+      "anode": "2",
+      "cathode": "1"
+    },
     "pin_vdd": [],
     "pin_gnd": []
   },
@@ -220,18 +224,22 @@
     "power_rails": {},
     "pins": [
       {
-        "number": "A",
+        "number": "2",
         "name": "A",
         "type": "passive",
         "side": "R"
       },
       {
-        "number": "K",
+        "number": "1",
         "name": "K",
         "type": "passive",
         "side": "L"
       }
     ],
+    "pin_roles": {
+      "anode": "2",
+      "cathode": "1"
+    },
     "pin_vdd": [],
     "pin_gnd": []
   },

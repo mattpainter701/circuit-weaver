@@ -137,12 +137,10 @@ def _bus_pairs(components: list[ComponentDef]) -> list[tuple[str, str, set[str]]
 
 
 def _has_pullup_on(components: list[ComponentDef], net: str) -> bool:
-    """True iff any component already straps ``net`` to a non-ground rail."""
-    for comp in components:
-        for strap in comp.straps:
-            if strap.net == net and strap.rail and not _is_ground(strap.rail):
-                return True
-    return False
+    """True iff a strap or a discrete resistor already pulls ``net`` to a supply rail."""
+    from .validator import pulled_up_nets
+
+    return net in pulled_up_nets(components)
 
 
 def _existing_template_types(ir: DesignIR) -> set[str]:

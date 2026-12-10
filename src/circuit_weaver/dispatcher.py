@@ -32,7 +32,15 @@ from pathlib import Path, PureWindowsPath
 from typing import Any, Iterable, Iterator, Mapping
 from xml.etree import ElementTree as ET
 
-from .component_db import ComponentDef, PresentationWiringPolicy
+from .component_db import (
+    ComponentDef,
+    PresentationWiringPolicy,
+    component_ground_nets,
+    decoupling_cap_returns_ok,
+    infer_rail_returns,
+    is_ground_net,
+    unresolved_decoupling_returns,
+)
 from .design_ir import (
     DesignBlock,
     DesignInterface,
@@ -863,6 +871,106 @@ def _validate_external_pullups(compiled: CompiledDesign) -> list[ValidationMessa
     return messages
 
 
+def _validate_ground_domains(compiled: CompiledDesign) -> list[ValidationMessage]:
+    """Reject parts that join two ground domains unless the spec says so.
+
+    Every differently named ground net (``GND``, ``GND_ISO`` ...) is its own
+    domain; a supply rail belongs to the ground(s) its single-ground users
+    return to. A two-terminal part whose ends sit in disjoint domains joins
+    them, for example a capacitor across an isolation barrier. Parts the tool
+    added (support capacitors and straps) are errors; parts placed in the spec
+    are warnings. ``ground_bridges`` declares a join as intentional.
+    """
+    messages: list[ValidationMessage] = []
+    components = compiled.components
+    rail_returns = infer_rail_returns(components)
+    declared = list(getattr(compiled.ir, "ground_bridges", None) or [])
+
+    parent: dict[str, str] = {}
+
+    def _find(net: str) -> str:
+        while parent.get(net, net) != net:
+            net = parent[net]
+        return net
+
+    all_nets: set[str] = set()
+    for comp in components:
+        all_nets.update(str(net) for net in (*comp.pin_nets.values(), *comp.power_pins.values()) if net)
+        all_nets.update(str(net) for cap in comp.bypass_caps for net in (cap.net, cap.gnd_net) if net)
+        all_nets.update(str(net) for strap in comp.straps for net in (strap.net, strap.rail) if net)
+    for entry in declared:
+        nets = [str(net) for net in entry.get("nets", [])]
+        unknown = [net for net in nets if net not in all_nets]
+        if unknown:
+            messages.append(ValidationMessage(
+                category="electrical", code="ground-bridge-unknown-net", level="error", subject=", ".join(nets),
+                message=f"ground_bridges names net(s) {', '.join(unknown)}, which no component in the design uses",
+                suggestion="Fix the net name or remove the ground_bridges entry.",
+            ))
+            continue
+        for other in nets[1:]:
+            parent[_find(other)] = _find(nets[0])
+        messages.append(ValidationMessage(
+            category="electrical", code="ground-bridge-declared", level="info", subject=", ".join(nets),
+            message=f"Ground domains {', '.join(nets)} are joined on purpose: {entry['reason']}",
+            suggestion="Confirm the joining part's rating and creepage against the isolation requirement.",
+        ))
+
+    def _domains(net: str) -> set[str]:
+        if is_ground_net(net):
+            return {_find(net)}
+        return {_find(ground) for ground in rail_returns.get(net, frozenset())}
+
+    def _check(subject: str, label: str, first: str, second: str, *, generated: bool) -> None:
+        if not first or not second:
+            return
+        first_domains, second_domains = _domains(first), _domains(second)
+        if not first_domains or not second_domains or first_domains & second_domains:
+            return
+        origin = "added by Circuit Weaver" if generated else "placed in the design spec"
+        messages.append(ValidationMessage(
+            category="electrical",
+            code="ground-domain-bridge",
+            level="error" if generated else "warning",
+            subject=subject,
+            message=(
+                f"{label} ({origin}) connects {first} (ground {', '.join(sorted(first_domains))}) to {second} "
+                f"(ground {', '.join(sorted(second_domains))}), joining separate ground domains"
+            ),
+            suggestion=(
+                "Return the part to the ground of its own domain, or declare the join under ground_bridges "
+                "with a reason if it is intentional."
+            ),
+        ))
+
+    for comp in components:
+        ref = comp.source_ref or comp.mpn
+        for cap in comp.bypass_caps:
+            _check(ref, f"Support capacitor {cap.value} for {ref}", cap.net, cap.gnd_net, generated=True)
+        for strap in comp.straps:
+            _check(ref, f"Support resistor {strap.value} on {ref} pin {strap.pin}", strap.net, strap.rail,
+                   generated=True)
+        if len(comp.pins) == 2:
+            ends = [comp.power_pins.get(pin.number) or comp.pin_nets.get(pin.number) for pin in comp.pins]
+            _check(ref, f"{ref} {comp.value or comp.mpn}".strip(), str(ends[0] or ""), str(ends[1] or ""),
+                   generated=False)
+
+    for comp, rail, grounds in unresolved_decoupling_returns(components):
+        ref = comp.source_ref or comp.mpn
+        messages.append(ValidationMessage(
+            category="electrical",
+            code="decoupling-return-unresolved",
+            level="warning",
+            subject=ref,
+            message=(
+                f"No decoupling capacitor was added for {rail} on {ref}: its return ground cannot be determined "
+                f"from {', '.join(grounds) or 'any ground'}"
+            ),
+            suggestion=f"Declare the capacitor for {rail} explicitly, returning to the ground of that supply domain.",
+        ))
+    return messages
+
+
 def _is_board_boundary(comp: ComponentDef) -> bool:
     """Return True for parts that carry nets off the board (connectors, card edges)."""
     return str(comp.category or "").lower() == "connector" or str(comp.ref_prefix or "").upper() == "J"
@@ -1528,16 +1636,22 @@ def _validate_power_domain_consistency(compiled: CompiledDesign) -> list[Validat
                     )
                 )
 
-    # Check that every non-GND power pin has a bypass cap somewhere
+    # Check that every non-ground power rail has a bypass cap that returns to
+    # the component's own ground for that rail (never to another domain).
+    rail_returns = infer_rail_returns(compiled.components)
+    design_grounds = set().union(*(component_ground_nets(comp) for comp in compiled.components))
     for comp in compiled.components:
         if comp.ref_prefix.upper() != "U":
             continue
         subject = comp.source_ref or comp.mpn
-        cap_nets = {bc.net for bc in comp.bypass_caps}
         for req in comp.power_reqs:
             voltage = _power_number(req, "v_nominal", "voltage")
-            if req.net and not any(n.upper().startswith("GND") for n in [req.net]):
-                if req.net not in cap_nets:
+            if req.net and not is_ground_net(req.net):
+                if not any(
+                    bc.net == req.net
+                    and decoupling_cap_returns_ok(comp, req.net, bc.gnd_net, rail_returns, design_grounds)
+                    for bc in comp.bypass_caps
+                ):
                     issues.append(
                         ValidationMessage(
                             category="electrical",
@@ -1889,6 +2003,7 @@ def validate_design(
         ))
 
     categories["electrical"].extend(_validate_external_pullups(compiled))
+    categories["electrical"].extend(_validate_ground_domains(compiled))
     validator_results = list(
         run_validation_checks(compiled.components, external_pullup_nets=external_pullup_nets(compiled.ir))
     )
@@ -4013,6 +4128,13 @@ def main() -> None:
         default=False,
         help="Run enhanced validation with cross-reference audit (thermal, SI, power budget)",
     )
+    validate_p.add_argument(
+        "--json",
+        dest="json_output",
+        action="store_true",
+        default=False,
+        help="Print one JSON report, including any --detailed-score or --enhanced results",
+    )
 
     patch_p = subparsers.add_parser("apply-patch", help="Apply a transactional patch to a design spec")
     patch_p.add_argument("spec", help="Path to YAML/JSON design spec")
@@ -4933,6 +5055,28 @@ def _main_dispatch(args, log_workflow_step):  # noqa: C901  # large CLI dispatch
                 error_count=len(error_msgs),
                 warning_count=len(warning_msgs),
             )
+        if getattr(args, "json_output", False):
+            payload = report.to_dict()
+            exit_code = 0 if report.valid else 2
+            if detailed_score or getattr(args, "enhanced", False):
+                compiled = _run_with_stderr_capture(lambda: compile_design_ir(spec, enrich_parts=args.enrich_parts))
+            if detailed_score:
+                from .design_scorer import score_design_comprehensive
+
+                score = _run_with_stderr_capture(lambda: score_design_comprehensive(compiled.ir))
+                payload["detailed_score"] = score.to_dict()
+            if getattr(args, "enhanced", False):
+                from .cross_reference_validator import run_cross_reference_audit
+
+                xref_results = _run_with_stderr_capture(
+                    lambda: run_cross_reference_audit(compiled.components, spec=spec)
+                )
+                payload["cross_reference"] = [xr.to_dict() for xr in xref_results]
+                if any(i.level == "error" for xr in xref_results for i in xr.issues):
+                    exit_code = 2
+            _print_json(payload)
+            raise SystemExit(exit_code)
+
         # Print as colored text only if --verbose or if color is always/auto with TTY support
         if verbose or (color in ("always", "auto") and _color_support(color)):
             use_color = _color_support(color)
@@ -6391,9 +6535,16 @@ def _main_dispatch(args, log_workflow_step):  # noqa: C901  # large CLI dispatch
         raise SystemExit(0 if report.all_ok else 1)
 
     if args.command == "manufacturing-readiness":
-        from .manufacturing_readiness import read_manufacturing_readiness
+        from .manufacturing_readiness import ReadinessContractError, read_manufacturing_readiness
 
-        readiness = read_manufacturing_readiness(args.path)
+        try:
+            readiness = read_manufacturing_readiness(args.path)
+        except ReadinessContractError as exc:
+            if getattr(args, "json_output", False):
+                _print_json({"status": "error", "message": str(exc), "path": str(args.path)})
+            else:
+                print(f"Error: {exc}", file=sys.stderr)
+            raise SystemExit(1) from exc
         if getattr(args, "json_output", False):
             _print_json(readiness.to_dict())
         else:

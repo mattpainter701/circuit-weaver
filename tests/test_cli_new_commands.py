@@ -274,6 +274,54 @@ class TestSimulateCLI:
         assert json.loads(capsys.readouterr().out) == payload
 
 
+# ── validate --json ───────────────────────────────────────────────────────
+
+class TestValidateJsonCLI:
+    def _validate(self, tmp_path, monkeypatch, capsys, *flags):
+        from circuit_weaver import dispatcher
+
+        spec = tmp_path / "design.yaml"
+        spec.write_text(_MINIMAL_SPEC, encoding="utf-8")
+        monkeypatch.setattr(sys, "argv", ["circuit-weaver", "validate", str(spec), *flags])
+        with pytest.raises(SystemExit) as exc:
+            dispatcher.main()
+        return exc.value.code, capsys.readouterr().out
+
+    def test_json_flag_prints_the_report_even_with_color_forced(self, tmp_path, monkeypatch, capsys):
+        code, out = self._validate(tmp_path, monkeypatch, capsys, "--json", "--color", "always", "--verbose")
+        payload = json.loads(out)
+        assert isinstance(payload["valid"], bool)
+        assert code == (0 if payload["valid"] else 2)
+
+    def test_json_flag_keeps_detailed_score_in_one_document(self, tmp_path, monkeypatch, capsys):
+        code, out = self._validate(tmp_path, monkeypatch, capsys, "--json", "--detailed-score")
+        payload = json.loads(out)
+        assert isinstance(payload["detailed_score"], dict)
+        assert code == (0 if payload["valid"] else 2)
+
+
+# ── manufacturing-readiness ───────────────────────────────────────────────
+
+class TestManufacturingReadinessCLI:
+    @pytest.mark.parametrize("json_flag", [True, False])
+    def test_missing_readiness_file_is_a_clear_error(self, tmp_path, monkeypatch, capsys, json_flag):
+        from circuit_weaver import dispatcher
+
+        argv = ["circuit-weaver", "manufacturing-readiness", str(tmp_path)] + (["--json"] if json_flag else [])
+        monkeypatch.setattr(sys, "argv", argv)
+        with pytest.raises(SystemExit) as exc:
+            dispatcher.main()
+        assert exc.value.code == 1
+        captured = capsys.readouterr()
+        if json_flag:
+            payload = json.loads(captured.out)
+            assert payload["status"] == "error"
+            assert "manufacturing_readiness.json" in payload["message"]
+        else:
+            assert captured.err.startswith("Error: cannot read manufacturing readiness")
+            assert "Traceback" not in captured.err
+
+
 # ── confidence ────────────────────────────────────────────────────────────
 
 class TestConfidenceCLI:

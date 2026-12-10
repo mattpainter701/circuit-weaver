@@ -5,6 +5,23 @@
 - Analyze imported KiCad 10 boards with named nets and read Altium manufacturing sets with inner planes and split drill files. Circuit Weaver reports unavailable profile dimensions explicitly and omits KiCad history snapshots from import.
 - Run native ERC, DRC, and schematic parity on a KiCad import and export routing-only PNGs for review. [Imported board verification](docs/imported-board-verification.md)
 
+### Added
+
+- `validate` accepts `--json` to print the report as one JSON document regardless of terminal color support, with `--detailed-score` and `--enhanced` results included in the same document. [CLI reference](docs/cli-reference.md#validate)
+
+### Fixed
+
+- Automatic decoupling returns each capacitor to the ground of the same part, so parts in isolated domains (`GND_ISO`, `VDD_3P3_ISO`) are no longer decoupled to `GND` across the barrier. Ground nets such as `GND_ISO` or `PGND` declared through `power_pins_extra` are no longer decoupled as supply rails. When the return cannot be determined, the capacitor is withheld and validation reports `decoupling-return-unresolved`. Catalog support capacitors and straps follow a part's remapped ground.
+- Decoupling coverage counts only a capacitor that returns to the part's own ground for that rail. A capacitor to another ground domain or on another rail of the same part no longer produces a pass.
+- Validation reports any part that joins two ground domains (`ground-domain-bridge`): an error for a part Circuit Weaver added, a warning for one placed in the spec. Declare deliberate joins under `ground_bridges`. [Validation codes](docs/validation-codes.md#ground-domains)
+- A passive's explicit `footprint:` is kept in the compiled design instead of reverting to the default 0402 (resistors, capacitors) or 0805 (inductors) package. A package size in the value text now maps inductors at 0201 to 1210 and every passive at 1210.
+- The I2C pull-up check and `auto_repair` recognise resistors placed in the spec from an I2C line to a supply rail. Validation no longer reports a missing pull-up for them, and `auto_repair` no longer adds a second set. Pull-down, series and zero-ohm resistors still do not count.
+- The `rs485_transceiver` template takes `gnd_net` for its ground, decoupling and B-line bias, and `re_n_net` to drive RE_N separately from DE. `mode: receive_only` builds a listen-only node: DE and RE_N are tied to `gnd_net`, DI is an explicit no-connect unless `txd_net` is given, and no bias or termination is added unless requested. The half-duplex defaults, including `failsafe_bias: true`, are unchanged. [Templates](docs/templates.md#rs485_transceiver)
+- The workflow `build` stage uses the board outline declared in the design's `pcb_constraints` when `--options-json` omits `board_width_mm` or `board_height_mm`, instead of stopping with `dimensions_required`. [Project workflows](docs/project-workflows.md)
+- `manufacturing-readiness` reports a missing or unreadable `output/manufacturing_readiness.json` as an error (exit 1, a JSON error object with `--json`) instead of a Python traceback.
+- The catalog signal diode and indicator LED number their pins 1 (cathode) and 2 (anode), the pad numbers of their footprints, instead of `K` and `A`. The `diode` and `led` templates take the anode and cathode pins from the part data. Before, a design using either template generated a schematic that the `build` stage rejected with `symbol pin numbers do not exactly match footprint pads`.
+- A rail reached only through mapped power-input pins gets its KiCad power flag whatever the rail is called. An isolated ground such as `GND_ISO` with no power output on it (an isolated transceiver with an internal converter) no longer fails final KiCad ERC with `power_pin_not_driven`. A rail that a converter or regulator output drives still gets no flag.
+
 ## [0.38.0] - 2026-11-25
 
 ### Added
