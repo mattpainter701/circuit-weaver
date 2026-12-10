@@ -11,8 +11,19 @@ Start with `circuit-weaver runtime-info --json` or, with a chosen interpreter,
 `python -m circuit_weaver runtime-info --json`. The response reports the
 installed package and interpreter, capability checks, skill installation
 state, and the MCP launch command. The Python command form is useful when the
-global executable may belong to another environment. Discovery accepts an
-explicit root:
+global executable may belong to another environment.
+
+The same response identifies what produced a result:
+
+| Field | Meaning |
+| --- | --- |
+| `runtime.source_commit`, `source_branch`, `source_dirty` | The git commit and branch the package runs from, and whether tracked files differ from that commit. All three are `null` for an installed package, or when git is unavailable. `source_branch` is `null` on a detached commit. |
+| `capabilities.native_tools.kicad_cli.version` | What the discovered `kicad-cli version` prints, such as `10.0.4`. `null` when no CLI was found or it did not answer within 5 seconds. |
+| `capabilities.native_tools.kicad_python.pcbnew_verified` | `true` when the reported interpreter imported `pcbnew`, `false` when it could not, `null` when the import was not attempted or did not finish. `pcbnew_probe` gives the reason: `imported`, `import_failed`, `launch_failed`, `timed_out`, `probe_error` or `not_run`. |
+
+The version and import checks each start KiCad once, with a 5 second limit, and
+never fail the command. From Python, `runtime_info(probe_native=False)` reports
+paths only. Discovery accepts an explicit root:
 
 ```text
 circuit-weaver discover --root <working-directory> --json

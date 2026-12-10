@@ -34,6 +34,25 @@ def _remaining(deadline: float | None) -> float | None:
     return None if deadline is None else deadline - time.monotonic()
 
 
+def _pcbnew_import_outcome(executable: str, timeout: float) -> str:
+    """Report whether one interpreter imports pcbnew.
+
+    Returns ``imported``, ``import_failed``, ``timed_out`` or ``launch_failed``.
+    """
+    try:
+        probe = subprocess.run(
+            [executable, "-c", "import pcbnew; print('CW_PCBNEW_READY')"],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        return "timed_out"
+    except OSError:
+        return "launch_failed"
+    if probe.returncode == 0 and "CW_PCBNEW_READY" in (probe.stdout or ""):
+        return "imported"
+    return "import_failed"
+
+
 def find_kicad_python(
     explicit: str | Path | None = None, *, deadline: float | None = None,
 ) -> str | None:
@@ -53,14 +72,7 @@ def find_kicad_python(
         probe_timeout = 10 if deadline is None else min(10.0, _remaining(deadline) or 0.0)
         if probe_timeout <= 0:
             return None
-        try:
-            probe = subprocess.run(
-                [executable, "-c", "import pcbnew; print('CW_PCBNEW_READY')"],
-                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=probe_timeout,
-            )
-        except (OSError, subprocess.TimeoutExpired):
-            continue
-        if probe.returncode == 0 and "CW_PCBNEW_READY" in probe.stdout:
+        if _pcbnew_import_outcome(executable, probe_timeout) == "imported":
             return executable
     return None
 

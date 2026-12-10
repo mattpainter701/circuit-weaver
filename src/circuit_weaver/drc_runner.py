@@ -126,29 +126,38 @@ def _remaining(deadline: float | None) -> float | None:
     return None if deadline is None else deadline - time.monotonic()
 
 
-def _kicad_cli_major(cli: Path, timeout: int, *, deadline: float | None = None) -> int | None:
-    """Ask the selected executable which versioned config directory it reads."""
-    deadline = _validated_deadline(deadline)
+def _kicad_cli_version(
+    cli: Path, timeout: float, *, env: Mapping[str, str] | None = None,
+) -> str | None:
+    """Return what ``kicad-cli version`` prints, or None when it cannot be asked."""
+    options: dict[str, Any] = {} if env is None else {"env": dict(env)}
     try:
-        probe_timeout = min(timeout, 15)
-        if deadline is not None:
-            remaining = _remaining(deadline)
-            if remaining is None or remaining <= 0:
-                return None
-            probe_timeout = min(probe_timeout, remaining)
         result = subprocess.run(
             [str(cli), "version"],
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
-            timeout=probe_timeout,
+            timeout=timeout,
             check=False,
+            **options,
         )
     except (OSError, subprocess.TimeoutExpired):
         return None
     if result.returncode != 0:
         return None
-    version_text = result.stdout.strip() or result.stderr.strip()
+    return (result.stdout or "").strip() or (result.stderr or "").strip() or None
+
+
+def _kicad_cli_major(cli: Path, timeout: int, *, deadline: float | None = None) -> int | None:
+    """Ask the selected executable which versioned config directory it reads."""
+    deadline = _validated_deadline(deadline)
+    probe_timeout = min(timeout, 15)
+    if deadline is not None:
+        remaining = _remaining(deadline)
+        if remaining is None or remaining <= 0:
+            return None
+        probe_timeout = min(probe_timeout, remaining)
+    version_text = _kicad_cli_version(cli, probe_timeout) or ""
     match = re.search(r"(?:^|\s)(8|9|10)\.\d+(?:\.\d+)?(?:\s|$)", version_text)
     return int(match.group(1)) if match else None
 

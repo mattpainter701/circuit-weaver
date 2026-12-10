@@ -8,6 +8,7 @@
 ### Added
 
 - `validate` accepts `--json` to print the report as one JSON document regardless of terminal color support, with `--detailed-score` and `--enhanced` results included in the same document. [CLI reference](docs/cli-reference.md#validate)
+- `runtime-info` and the MCP `runtime_info` tool report the git commit, branch and uncommitted-change state of a source checkout (`source_commit`, `source_branch`, `source_dirty`), the version of the discovered KiCad (`kicad_cli.version`), and whether KiCad's Python really imports `pcbnew`. `pcbnew_verified` is now `true`, `false`, or `null` when the import was not attempted or did not finish, with the reason in `pcbnew_probe`; it was always `false` before. `native_tools.discovery` reads `paths_with_kicad_probes`. [Runtime fields](docs/project-workflows.md#runtime-and-project-selection)
 
 ### Fixed
 

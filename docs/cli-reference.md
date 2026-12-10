@@ -16,6 +16,11 @@ circuit-weaver workflow status ./sensor --json
 circuit-weaver workflow resume ./sensor --json
 ```
 
+`runtime-info --json` reports the package version and interpreter, the source
+commit when the package runs from a git checkout, the version of the KiCad it
+found and whether that KiCad's Python imports `pcbnew`.
+[Field reference](project-workflows.md#runtime-and-project-selection)
+
 `workflow resume` executes the saved plan after checking input and artifact
 hashes. The existing `resume <project> --json` only prints a continuation plan;
 add `--execute` to run it. See [Project lifecycle workflows](project-workflows.md)
