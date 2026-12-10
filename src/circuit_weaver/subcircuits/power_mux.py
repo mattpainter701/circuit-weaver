@@ -288,11 +288,6 @@ class PowerMuxTemplate(SubcircuitTemplate):
             annotations.append(f"Ideal diode OR {ic_name}: {vin1_net} -> {vout_net}")
             annotations.append("SHDN_N pulled high (enabled), requires external P-MOSFET")
 
-        # An exposed pad declared in the part data returns to ground. Without
-        # it the symbol has one pin fewer than the footprint has pads.
-        if ic_db.get("pin_epad"):
-            power_pins[ic_db["pin_epad"]] = "GND"
-
         # ---- Build IC component ----
         ic_comp = ComponentDef(
             mpn=ic_name,

@@ -20,7 +20,6 @@ import pytest
 from circuit_weaver.component_db import BUILTIN_REGISTRY
 from circuit_weaver.footprint_lib import KiCadFootprintLibrary
 from circuit_weaver.schematic_pcb import _footprint_pad_records
-from circuit_weaver.subcircuits.power_mux import PowerMuxTemplate
 from circuit_weaver.subcircuits.usb_c_connector import USBCConnectorTemplate
 
 _LIBRARY_QUALIFIED = re.compile(r"[^:/\\\s]+:[^:/\\]+")
@@ -31,7 +30,10 @@ _NO_FOOTPRINT = {
     "bus_interface.json:RESISTORS_ONLY",
 }
 
-# 23 entries whose footprint is a bare package name with no library.
+# 24 entries whose footprint is a bare package name with no library.
+# misc.json:TPS2113ADRBR is here on purpose. Its pin functions disagree with
+# the manufacturer's datasheet (issue #84), so it must not be given a
+# footprint that lets the board build accept it until the pin map is right.
 _KNOWN_UNQUALIFIED = {
     "amplifier.json:PAM8302AASCR",
     "amplifier.json:MAX98357AETE+T",
@@ -41,6 +43,7 @@ _KNOWN_UNQUALIFIED = {
     "linear_regulator.json:ICL7660",
     "linear_regulator.json:MCP73831T-2ACI/OT",
     "linear_regulator.json:TP4056",
+    "misc.json:TPS2113ADRBR",
     "misc.json:SSD1306",
     "misc.json:ST7789V",
     "misc.json:ESP32-S3-WROOM-1",
@@ -122,7 +125,7 @@ def test_every_catalog_footprint_names_its_library():
         if footprint and not _LIBRARY_QUALIFIED.fullmatch(footprint)
     }
     assert without == _NO_FOOTPRINT
-    assert len(_KNOWN_UNQUALIFIED) == 23
+    assert len(_KNOWN_UNQUALIFIED) == 24
     assert unqualified - _KNOWN_UNQUALIFIED == set(), "new catalog footprint without a Library:Name form"
     assert _KNOWN_UNQUALIFIED - unqualified == set(), "fixed entries must leave the allow-list"
 
@@ -136,24 +139,18 @@ def test_allow_lists_name_only_catalog_parts():
 
 @pytest.mark.parametrize("part,footprint,pins", [
     (
-        "misc.json:TPS2113ADRBR",
-        "Package_SON:VSON-8-1EP_3x3mm_P0.65mm_EP1.65x2.4mm",
-        set("123456789"),
-    ),
-    (
         "connector.json:USB_C_SIMPLE",
         "Connector_USB:USB_C_Receptacle_GCT_USB4085",
         {"A1", "A4", "A5", "A6", "A7", "A8", "A9", "A12",
          "B1", "B4", "B5", "B6", "B7", "B8", "B9", "B12", "SH"},
     ),
 ])
-def test_power_mux_and_usb_c_parts_bind_library_footprints(part, footprint, pins):
+def test_usb_c_receptacle_binds_a_library_footprint(part, footprint, pins):
     assert _catalog()[part] == (footprint, pins)
     assert part not in _KNOWN_UNQUALIFIED | _KNOWN_LIBRARY_MISMATCHES
 
 
 @pytest.mark.parametrize("template,params,grounded", [
-    (PowerMuxTemplate(), {"ic": "TPS2113ADRBR"}, "9"),
     (USBCConnectorTemplate(), {"ic": "USB_C_SIMPLE"}, "SH"),
 ])
 def test_template_accounts_for_every_pin_of_the_bound_footprint(template, params, grounded):

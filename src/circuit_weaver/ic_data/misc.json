@@ -1740,7 +1740,7 @@
   "TPS2113ADRBR": {
     "topology": "power_mux",
     "description": "Auto-Switching Power Mux 2.8-5.5V 1A SON-8",
-    "footprint": "Package_SON:VSON-8-1EP_3x3mm_P0.65mm_EP1.65x2.4mm",
+    "footprint": "SON-8",
     "vin_min": 2.8,
     "vin_max": 5.5,
     "iout_max": 1.0,
@@ -1793,18 +1793,11 @@
         "name": "ILIM1",
         "type": "input",
         "side": "R"
-      },
-      {
-        "number": "9",
-        "name": "EPAD",
-        "type": "power_in",
-        "side": "B"
       }
     ],
     "pin_in1": "1",
     "pin_in2": "4",
     "pin_gnd": "5",
-    "pin_epad": "9",
     "pin_out": "7",
     "pin_ilim1": "8",
     "pin_ilim2": "6",

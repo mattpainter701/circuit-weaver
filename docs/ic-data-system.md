@@ -101,8 +101,8 @@ requires the entry's pin numbers to equal the footprint's pad numbers. Read the
 pad numbers from the `.kicad_mod` file and give every numbered pad a pin:
 
 - An exposed pad is a pin of its own, usually the next number after the leads.
-  Name it with `pin_epad` where the topology connects it (`power_mux`,
-  `motor_driver`, `ethernet_phy`).
+  Name it with `pin_epad` where the topology connects it (`motor_driver`,
+  `ethernet_phy`).
 - Connector pads keep the footprint's names (`A1`, `B12`, `SH`). `pin_shield`
   names the shell pads of a `usb_c_connector` part; the template bonds them to
   ground.
