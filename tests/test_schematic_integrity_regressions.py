@@ -393,6 +393,55 @@ def test_power_flags_are_project_wide_and_skip_real_power_outputs():
     assert _plan_power_flags(layouts) == [{"GND"}, set()]
 
 
+def test_power_flag_covers_a_mapped_power_pin_whatever_the_rail_is_called():
+    """An isolated ground reached only by power-input pins still needs a driver.
+
+    Every mapped power pin is drawn as a KiCad power symbol.  A rail whose name
+    is not a recognised supply prefix (``GND_ISO``) used to be left out of the
+    flag plan, and KiCad ERC then reported ``power_pin_not_driven``.
+    """
+    isolated = ComponentDef(
+        mpn="ISOLATED_TRANSCEIVER",
+        pins=[
+            PinDef("1", "VCC", "power_in", "L"),
+            PinDef("2", "GND1", "power_in", "B"),
+            PinDef("3", "VISO", "power_out", "R"),
+            PinDef("4", "GND2", "power_in", "B"),
+            PinDef("5", "RXD", "output", "L"),
+        ],
+        power_pins={"1": "VDD_3P3", "2": "GND", "3": "VDD_ISO", "4": "GND_ISO"},
+        pin_nets={"5": "RXD"},
+    )
+    layouts = [SheetLayout("iso", "Iso", "A4", placed_ics=[PlacedComponent(isolated, "U1", 50.8, 50.8)])]
+
+    # VDD_ISO has a real power output; RXD is a signal and never a rail.
+    assert _plan_power_flags(layouts) == [{"VDD_3P3", "GND", "GND_ISO"}]
+
+
+def test_power_flag_skips_an_isolated_ground_that_a_converter_drives():
+    converter = ComponentDef(
+        mpn="ISOLATED_CONVERTER",
+        pins=[
+            PinDef("1", "+VIN", "power_in", "L"),
+            PinDef("2", "-VIN", "power_in", "L"),
+            PinDef("3", "+VOUT", "power_out", "R"),
+            PinDef("4", "-VOUT", "power_out", "R"),
+        ],
+        power_pins={"1": "VIN_5V", "2": "GND", "3": "VDD_ISO", "4": "GND_ISO"},
+    )
+    load = ComponentDef(
+        mpn="ISLAND_LOAD",
+        pins=[PinDef("1", "VCC", "power_in", "L"), PinDef("2", "GND", "power_in", "B")],
+        power_pins={"1": "VDD_ISO", "2": "GND_ISO"},
+    )
+    layouts = [
+        SheetLayout("load", "Load", "A4", placed_ics=[PlacedComponent(load, "U1", 50.8, 50.8)]),
+        SheetLayout("supply", "Supply", "A4", placed_ics=[PlacedComponent(converter, "PS1", 50.8, 50.8)]),
+    ]
+
+    assert _plan_power_flags(layouts) == [set(), {"VIN_5V", "GND"}]
+
+
 def test_marker_stub_never_lands_on_foreign_named_anchor():
     length = _avoid_foreign_net_anchors(
         "GND",

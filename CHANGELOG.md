@@ -19,6 +19,7 @@
 - The `rs485_transceiver` template takes `gnd_net` for its ground, decoupling and B-line bias, and `re_n_net` to drive RE_N separately from DE. `mode: receive_only` builds a listen-only node: DE and RE_N are tied to `gnd_net`, DI is an explicit no-connect unless `txd_net` is given, and no bias or termination is added unless requested. The half-duplex defaults, including `failsafe_bias: true`, are unchanged. [Templates](docs/templates.md#rs485_transceiver)
 - The workflow `build` stage uses the board outline declared in the design's `pcb_constraints` when `--options-json` omits `board_width_mm` or `board_height_mm`, instead of stopping with `dimensions_required`. [Project workflows](docs/project-workflows.md)
 - `manufacturing-readiness` reports a missing or unreadable `output/manufacturing_readiness.json` as an error (exit 1, a JSON error object with `--json`) instead of a Python traceback.
+- A rail reached only through mapped power-input pins gets its KiCad power flag whatever the rail is called. An isolated ground such as `GND_ISO` with no power output on it (an isolated transceiver with an internal converter) no longer fails final KiCad ERC with `power_pin_not_driven`. A rail that a converter or regulator output drives still gets no flag.
 
 ## [0.38.0] - 2026-11-25
 
