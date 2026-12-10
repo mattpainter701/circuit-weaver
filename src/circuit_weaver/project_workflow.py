@@ -962,6 +962,13 @@ def _execute_stage(
                 str(routed_board),
                 "--timeout",
                 str(router_timeout),
+                # The router input is exported beside the board as
+                # <board>_autoroute.dsn and stays there after any attempt, good
+                # or bad. It is derived from the board on every run, so replace
+                # it: without this a second ``route`` on the same project, such
+                # as a retry after a timeout, stopped before it started. The
+                # session and routed board land in this attempt's own folder.
+                "--overwrite",
             ]
             for key, flag in (
                 ("route_max_passes", "--max-passes"),

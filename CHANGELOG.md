@@ -25,6 +25,7 @@
 - The catalog signal diode and indicator LED number their pins 1 (cathode) and 2 (anode), the pad numbers of their footprints, instead of `K` and `A`. The `diode` and `led` templates take the anode and cathode pins from the part data. Before, a design using either template generated a schematic that the `build` stage rejected with `symbol pin numbers do not exactly match footprint pads`.
 - The test suite runs its KiCad board round-trip and native copper-cleanup tests on a KiCad that is installed but not on `PATH`, the same install `runtime-info` reports. Before, a default Windows install skipped them and the run still reported green. `CW_REQUIRE_NATIVE_PCB_TESTS=1` now fails these tests when KiCad is missing. [Running tests](CONTRIBUTING.md#running-tests)
 - A rail reached only through mapped power-input pins gets its KiCad power flag whatever the rail is called. An isolated ground such as `GND_ISO` with no power output on it (an isolated transceiver with an internal converter) no longer fails final KiCad ERC with `power_pin_not_driven`. A rail that a converter or regulator output drives still gets no flag.
+- The workflow `route` stage can be run again on the same project. The router input it exports beside the board (`<board>_autoroute.dsn`) is replaced on each run; before, the file left by any earlier attempt, including one that timed out, made the next `route` stop with "Output already exists".
 
 ## [0.38.0] - 2026-11-25
 

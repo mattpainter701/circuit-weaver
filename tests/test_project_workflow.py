@@ -664,6 +664,33 @@ def test_route_controls_are_validated_and_forwarded(tmp_path: Path, monkeypatch)
     assert result[0]["status"] == "ok"
 
 
+def test_route_can_run_again_after_an_earlier_attempt_left_its_router_input(tmp_path: Path, monkeypatch):
+    """A failed or finished route leaves ``<board>_autoroute.dsn`` beside the board.
+
+    The next ``route`` must replace that derived file. Without ``--overwrite``
+    the autorouter refuses to start ("Output already exists"), so a retry after
+    a router timeout could never run.
+    """
+    root = tmp_path / "route-retry"
+    root.mkdir()
+    (root / "placed.kicad_pcb").write_text("(kicad_pcb)", encoding="utf-8")
+    (root / "placed_autoroute.dsn").write_text("(pcb stale)", encoding="utf-8")
+    captured: list[str] = []
+
+    def fake_cli(stage, args, cwd, timeout):
+        captured.extend(args)
+        Path(args[args.index("--output") + 1]).write_text("(session)", encoding="utf-8")
+        Path(args[args.index("--routed-board") + 1]).write_text("(kicad_pcb)", encoding="utf-8")
+        return {"status": "ok"}
+
+    monkeypatch.setattr(workflow, "_cli", fake_cli)
+    result = workflow._execute_stage(root, "route", {}, [])
+
+    assert captured[0] == "autoroute"
+    assert "--overwrite" in captured
+    assert result[0]["status"] == "ok"
+
+
 @pytest.mark.parametrize("requested", [17, 1800, 3600])
 def test_route_parent_reserves_native_import_time_after_clamped_router_deadline(tmp_path: Path, monkeypatch, requested):
     root = tmp_path / "route-budget"
