@@ -18,7 +18,7 @@ Three validation categories are **hard-gated** at generation time — `generate_
 
 - `single-pin-net` — a non-power signal net terminates at a single pin.
 - `undriven-net` — a net has only input-side contributors and no driver.
-- `i2c-missing-pullup` — an I2C_SDA / I2C_SCL net has no pull-up strap.
+- `i2c-missing-pullup` — an I2C_SDA / I2C_SCL net has no pull-up (a template strap or a resistor from the net to a supply rail).
 - `spi-floating-cs` — a chip-select pin is unhandled.
 - `uart-unpaired` — a TX net has no matching RX (or vice versa).
 - `floating-enable` — a regulator enable is unconnected (the part won't start).
@@ -138,7 +138,7 @@ Automatic decoupling uses the same rule: each capacitor returns to the ground pi
 **What it checks:** Communication bus integrity — I2C pull-ups, SPI chip select, UART TX/RX pairing.
 
 **Sub-codes:**
-- `i2c-missing-pullup` — I2C SDA or SCL line without a pull-up resistor.
+- `i2c-missing-pullup` — I2C SDA or SCL line without a pull-up resistor. A template strap or a non-zero resistor placed in the spec from the line to a supply rail counts; a resistor to ground or to another signal does not.
 - `spi-floating-cs` — SPI chip select pin left floating.
 - `uart-unpaired` — UART TX without matching RX (or vice versa).
 

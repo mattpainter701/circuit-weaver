@@ -885,6 +885,50 @@ def _validate_enable_pins(components: list[ComponentDef]) -> list[ValidationIssu
     return issues
 
 
+def pulled_up_nets(components: list[ComponentDef]) -> set[str]:
+    """Return nets held high by a resistor to a supply rail.
+
+    Both template straps and discrete two-terminal resistors placed in the
+    spec count. A resistor to ground (pull-down), to another signal (series
+    resistor) or of zero ohms (jumper) is not a pull-up.
+    """
+    from .subcircuits.base import POWER_NET_PREFIXES
+
+    supply_rails = {
+        str(net)
+        for comp in components
+        if len(comp.pins) != 2
+        for net in comp.power_pins.values()
+        if net and not is_ground_net(net)
+    }
+
+    def _is_supply(net: str) -> bool:
+        upper = str(net or "").upper()
+        if not upper or is_ground_net(upper):
+            return False
+        return net in supply_rails or any(upper == p or upper.startswith(f"{p}_") for p in POWER_NET_PREFIXES)
+
+    nets: set[str] = set()
+    for comp in components:
+        for strap in comp.straps:
+            if strap.net and strap.rail and not is_ground_net(strap.rail):
+                nets.add(strap.net)
+        if comp.ref_prefix.upper() != "R" or len(comp.pins) != 2:
+            continue
+        resistance = _parse_resistance_ohms(comp.source_value or comp.value)
+        if not resistance:
+            continue
+        ends = [comp.power_pins.get(pin.number) or comp.pin_nets.get(pin.number) for pin in comp.pins]
+        if not all(ends):
+            continue
+        first, second = str(ends[0]), str(ends[1])
+        if _is_supply(second) and not _is_supply(first):
+            nets.add(first)
+        elif _is_supply(first) and not _is_supply(second):
+            nets.add(second)
+    return nets
+
+
 def _validate_bus_completeness(
     components: list[ComponentDef],
     external_pullup_nets: frozenset[str] = frozenset(),
@@ -898,39 +942,24 @@ def _validate_bus_completeness(
     issues = []
     net_map = _build_net_pin_map(components)
 
-    # Collect all strap nets for pull-up detection
-    strap_nets: set[str] = set()
-    for comp in components:
-        for strap in comp.straps:
-            strap_nets.add(strap.net)
-
-    # I2C: check that SCL/SDA nets have pull-ups (via straps)
+    # I2C: check that SCL/SDA nets have pull-ups (template straps or
+    # discrete resistors to a supply rail)
+    pulled_up = pulled_up_nets(components)
     scl_nets = {net for net in net_map if _I2C_SCL_PATTERN.search(net)}
     sda_nets = {net for net in net_map if _I2C_SDA_PATTERN.search(net)}
     i2c_signal_nets = scl_nets | sda_nets
     for net in sorted(i2c_signal_nets):
-        if net in external_pullup_nets:
+        if net in external_pullup_nets or net in pulled_up:
             continue
-        if net not in strap_nets:
-            # Check if any component has a strap that references this net
-            has_pullup = False
-            for comp in components:
-                for strap in comp.straps:
-                    if strap.net == net and not _is_ground_net(strap.rail):
-                        has_pullup = True
-                        break
-                if has_pullup:
-                    break
-            if not has_pullup:
-                comp_ref = net_map[net][0][0] if net_map[net] else "?"
-                issues.append(
-                    _issue(
-                        _find_comp(components, comp_ref),
-                        "i2c-missing-pullup",
-                        f"I2C signal '{net}' has no pull-up resistor",
-                        severity="major",
-                    )
-                )
+        comp_ref = net_map[net][0][0] if net_map[net] else "?"
+        issues.append(
+            _issue(
+                _find_comp(components, comp_ref),
+                "i2c-missing-pullup",
+                f"I2C signal '{net}' has no pull-up resistor",
+                severity="major",
+            )
+        )
 
     # SPI: check CS pins are connected (not floating)
     for comp in components:
