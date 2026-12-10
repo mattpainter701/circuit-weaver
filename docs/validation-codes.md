@@ -62,11 +62,27 @@ Three validation categories are **hard-gated** at generation time — `generate_
 
 ### decoupling
 
-**What it checks:** Bypass capacitor presence on every IC power pin.
+**What it checks:** Bypass capacitor presence on every IC power pin. A capacitor counts only when it returns to the part's own ground for that rail; a capacitor to another ground domain (for example across an isolation barrier), or on a different rail of the same part, is not coverage.
 
 **Severity:** Warning per uncovered power pin.
 
 **Fix:** Add a 100 nF ceramic capacitor (C0G or X7R) close to each VCC/GND pair. Bulk caps (10–100 µF) for regulators.
+
+---
+
+### ground-domains
+
+**What it checks:** Every differently named ground net (`GND`, `AGND`, `GND_ISO`, `PGND_MOTOR` ...) is its own ground domain. A supply rail belongs to the ground that its single-ground parts return to. Any two-terminal part whose ends sit in different domains joins them.
+
+Automatic decoupling uses the same rule: each capacitor returns to the ground pin of the same part. On a part with several grounds (an isolator, a mixed-signal converter) the return is the ground that other parts on that rail use. When no single return can be determined the capacitor is not added.
+
+**Sub-codes:**
+- `ground-domain-bridge` — a part joins two ground domains. **Error** when Circuit Weaver added the part (support capacitor or strap); **warning** when the design spec placed it.
+- `decoupling-return-unresolved` — warning: no capacitor was added for a rail because its return ground is ambiguous.
+- `ground-bridge-declared` — info: a join listed under `ground_bridges` (see [design IR schema](design-ir-schema.md#ground-bridges-ground_bridges)).
+- `ground-bridge-unknown-net` — error: a `ground_bridges` entry names a net no part uses.
+
+**Fix:** Return the part to the ground of its own domain, or declare the capacitor explicitly. If the join is deliberate (a net tie, a safety capacitor across a barrier), list the nets under `ground_bridges` with a reason.
 
 ---
 

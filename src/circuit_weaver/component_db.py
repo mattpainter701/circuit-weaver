@@ -7,6 +7,7 @@ Keyed by MPN (manufacturer part number).
 
 import math
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 
 from .evidence_policy import EVIDENCE_ID_PATTERN, validate_evidence_text
@@ -1560,11 +1561,129 @@ def infer_passive_component(ref: str, value: str, footprint: str = "") -> Compon
 _AUTO_BYPASS_FP_HF = "Capacitor_SMD:C_0402_1005Metric"
 _AUTO_BYPASS_FP_BULK = "Capacitor_SMD:C_0805_2012Metric"
 
-# Power nets that are ground (not decoupled, used as gnd_net)
+# Power nets that are ground (not decoupled, used as gnd_net). Prefixed
+# variants such as ``GND_ISO`` or ``PGND_MOTOR`` are grounds too: each name is
+# its own ground domain, and two different names are never assumed joined.
 _GROUND_NETS = frozenset({"GND", "AGND", "DGND", "GNDA", "GNDD", "VSS", "VSSA"})
 
 # Minimum pin count for an IC to get auto-decoupling (skip simple passives/connectors)
 _AUTO_BYPASS_MIN_PINS = 6
+
+
+def is_ground_net(net: str | None) -> bool:
+    """Return True when *net* names a ground return by naming convention."""
+    from .subcircuits.base import GROUND_NET_PREFIXES
+
+    upper = str(net or "").strip().upper()
+    if not upper:
+        return False
+    return upper in _GROUND_NETS or any(upper == p or upper.startswith(f"{p}_") for p in GROUND_NET_PREFIXES)
+
+
+def component_ground_nets(comp: ComponentDef) -> set[str]:
+    """Return every ground net wired to *comp*'s own pins."""
+    nets = list(comp.power_pins.values()) + list(comp.pin_nets.values())
+    return {str(net) for net in nets if net and is_ground_net(net)}
+
+
+def infer_rail_returns(components: Iterable[ComponentDef]) -> dict[str, frozenset[str]]:
+    """Map each supply rail to the ground net(s) its single-domain users return to.
+
+    A component wired to exactly one ground net is unambiguous evidence that
+    every rail on its pins returns to that ground. Parts that span several
+    grounds (isolators, mixed-signal parts) and two-terminal parts (which
+    may be the very bridge under test) are not used as witnesses.
+    """
+    returns: dict[str, set[str]] = {}
+    for comp in components:
+        if len(comp.pins) == 2:
+            continue
+        grounds = component_ground_nets(comp)
+        if len(grounds) != 1:
+            continue
+        ground = next(iter(grounds))
+        for net in list(comp.power_pins.values()) + list(comp.pin_nets.values()):
+            if net and not is_ground_net(net):
+                returns.setdefault(str(net), set()).add(ground)
+    return {rail: frozenset(grounds) for rail, grounds in returns.items()}
+
+
+def decoupling_return_net(
+    comp: ComponentDef,
+    rail: str,
+    rail_returns: dict[str, frozenset[str]],
+    design_grounds: set[str],
+) -> str | None:
+    """Return the ground a decoupling cap on *rail* at *comp* must return to.
+
+    The answer always comes from the component's own ground pins. A part with
+    several grounds is disambiguated only by the ground that other
+    single-domain users of *rail* return to. ``None`` means the return cannot
+    be determined and no capacitor may be synthesized.
+    """
+    grounds = component_ground_nets(comp)
+    if len(grounds) == 1:
+        return next(iter(grounds))
+    if grounds:
+        candidates = set(rail_returns.get(rail, frozenset())) & grounds
+        return next(iter(candidates)) if len(candidates) == 1 else None
+    candidates = set(rail_returns.get(rail, frozenset()))
+    if len(candidates) == 1:
+        return next(iter(candidates))
+    if candidates:
+        return None
+    # A part with no ground pin of its own in a design with a single ground
+    # domain cannot bridge anything; keep the historic implicit ``GND``.
+    if len(design_grounds) == 1:
+        return next(iter(design_grounds))
+    return "GND" if not design_grounds else None
+
+
+def decoupling_cap_returns_ok(
+    comp: ComponentDef,
+    rail: str,
+    cap_ground: str,
+    rail_returns: dict[str, frozenset[str]],
+    design_grounds: set[str],
+) -> bool:
+    """Return whether a cap from *rail* to *cap_ground* decouples *rail* at *comp*."""
+    expected = decoupling_return_net(comp, rail, rail_returns, design_grounds)
+    if expected is not None:
+        return cap_ground == expected
+    own_grounds = component_ground_nets(comp)
+    return cap_ground in own_grounds if own_grounds else is_ground_net(cap_ground)
+
+
+def _auto_bypass_candidate(comp: ComponentDef) -> bool:
+    """Return whether automatic decoupling considers *comp* at all."""
+    if not comp.power_pins:
+        return False
+    # Power ICs (regulators, etc.) always get decoupling regardless of pin count.
+    # Other ICs need at least _AUTO_BYPASS_MIN_PINS to avoid decoupling bare passives/connectors.
+    is_power_ic = comp.category in {"power", "regulator", "poe"} or comp.ref_prefix == "U"
+    return is_power_ic or len(comp.pins) >= _AUTO_BYPASS_MIN_PINS
+
+
+def unresolved_decoupling_returns(components: list[ComponentDef]) -> list[tuple[ComponentDef, str, list[str]]]:
+    """List (component, rail, candidate grounds) whose decoupling return is unknown.
+
+    These are the rails ``auto_generate_bypass_caps`` refuses to decouple
+    instead of guessing a ground; validation reports each one.
+    """
+    rail_returns = infer_rail_returns(components)
+    design_grounds = set().union(*(component_ground_nets(comp) for comp in components)) if components else set()
+    unresolved: list[tuple[ComponentDef, str, list[str]]] = []
+    for comp in components:
+        if not _auto_bypass_candidate(comp):
+            continue
+        covered = {cap.net for cap in comp.bypass_caps}
+        for rail in sorted({net for net in comp.power_pins.values() if net and not is_ground_net(net)}):
+            if rail in covered:
+                continue
+            if decoupling_return_net(comp, rail, rail_returns, design_grounds) is None:
+                candidates = sorted(component_ground_nets(comp) or design_grounds)
+                unresolved.append((comp, rail, candidates))
+    return unresolved
 
 
 def _bypass_counts(comp: ComponentDef) -> dict[tuple[str, str], int]:
@@ -1716,7 +1835,9 @@ def emit_and_retain_passive_synthesis(
     return emitted
 
 
-def _withheld_bypass_trace(comp: ComponentDef, *, net: str, reason: str, kind: str = "bypass") -> None:
+def _withheld_bypass_trace(
+    comp: ComponentDef, *, net: str, reason: str, kind: str = "bypass", remediation: str | None = None
+) -> None:
     """Create a retained fail-closed calculation/finding for a withheld rail."""
     from . import calc
     from .evidence import EvidenceLedger
@@ -1728,7 +1849,7 @@ def _withheld_bypass_trace(comp: ComponentDef, *, net: str, reason: str, kind: s
     if reason == "out_of_range":
         withheld, finding = decision.calculation, decision.finding
     else:
-        withheld, finding = calc.withhold_calculation(decision.calculation, reason=reason)
+        withheld, finding = calc.withhold_calculation(decision.calculation, reason=reason, remediation=remediation)
     if finding is None:
         raise RuntimeError("withheld bypass trace requires a passive synthesis finding")
     ledger = EvidenceLedger()
@@ -1745,27 +1866,39 @@ def auto_generate_bypass_caps(components: list[ComponentDef]) -> int:
     components augmented, not the number of capacitors added.
     """
     count = 0
-    _power_categories = {"power", "regulator", "poe"}
+    components = list(components)
+    rail_returns = infer_rail_returns(components)
+    design_grounds = set().union(*(component_ground_nets(comp) for comp in components)) if components else set()
     for comp in components:
-        if not comp.power_pins:
-            continue  # no power pins assigned
-        # Power ICs (regulators, etc.) always get decoupling regardless of pin count.
-        # Other ICs need at least _AUTO_BYPASS_MIN_PINS to avoid decoupling bare passives/connectors.
-        is_power_ic = comp.category in _power_categories or comp.ref_prefix == "U"
-        if not is_power_ic and len(comp.pins) < _AUTO_BYPASS_MIN_PINS:
+        if not _auto_bypass_candidate(comp):
             continue
 
-        # Collect unique non-ground power nets
-        power_nets = set()
-        gnd_net = "GND"  # default
-        for pin_num, net in comp.power_pins.items():
-            if net in _GROUND_NETS:
-                gnd_net = net
-            else:
-                power_nets.add(net)
-
+        # Collect unique non-ground power nets. Every ground-named net (``GND``,
+        # ``GND_ISO`` ...) is a return, never a rail to decouple.
+        power_nets = {net for net in comp.power_pins.values() if net and not is_ground_net(net)}
         if not power_nets:
             continue
+        own_grounds = component_ground_nets(comp)
+
+        def _return_for(rail: str, recommended: str | None = None) -> str | None:
+            # A curated recommendation may name the return, but only one of
+            # this part's own grounds; otherwise derive it from the topology.
+            if recommended and (not own_grounds or recommended in own_grounds):
+                return recommended
+            return decoupling_return_net(comp, rail, rail_returns, design_grounds)
+
+        def _withhold_unknown_return(rail: str, kind: str = "bypass") -> None:
+            candidates = ", ".join(sorted(own_grounds or design_grounds)) or "none"
+            _withheld_bypass_trace(
+                comp,
+                net=rail,
+                reason="missing_basis",
+                kind=kind,
+                remediation=(
+                    f"decoupling return for {rail} is ambiguous (grounds: {candidates}); "
+                    "declare the capacitor explicitly"
+                ),
+            )
 
         added = 0
         for net in sorted(power_nets):
@@ -1775,6 +1908,11 @@ def auto_generate_bypass_caps(components: list[ComponentDef]) -> int:
                 _withheld_bypass_trace(comp, net=net, reason=reason)
                 continue
             recommendation = selection.recommendation
+            rail_return = _return_for(net, recommendation.gnd_net if recommendation else None)
+            if rail_return is None:
+                if not any(cap.net == net for cap in comp.bypass_caps):
+                    _withhold_unknown_return(net)
+                continue
             if recommendation is not None and recommendation.precedence_policy == "equation":
                 # An externally supplied EV-CALCULATION ID cannot be safely
                 # reconstructed into this ledger without its original record.
@@ -1811,7 +1949,7 @@ def auto_generate_bypass_caps(components: list[ComponentDef]) -> int:
                 added += _append_bypass_caps(
                     comp,
                     net=net,
-                    gnd_net=str(recommendation.gnd_net or gnd_net),
+                    gnd_net=rail_return,
                     value=_format_capacitance_value(recommendation.value),
                     count=recommendation.count,
                     footprint=recommendation.footprint,
@@ -1855,7 +1993,7 @@ def auto_generate_bypass_caps(components: list[ComponentDef]) -> int:
             added += _append_bypass_caps(
                 comp,
                 net=net,
-                gnd_net=str(recommendation.gnd_net if recommendation and recommendation.gnd_net else gnd_net),
+                gnd_net=rail_return,
                 value=_format_capacitance_value(calculation.chosen_value.value),  # type: ignore[union-attr]
                 count=recommendation.count if recommendation else 1,
                 footprint=footprint,
@@ -1872,7 +2010,11 @@ def auto_generate_bypass_caps(components: list[ComponentDef]) -> int:
 
             selection = comp.select_passive_recommendation("regulator_io_cap", "bulk", net=main_rail)
             recommendation = selection.recommendation
-            if selection.outcome in {"conflict", "out_of_bounds"}:
+            bulk_return = _return_for(main_rail, recommendation.gnd_net if recommendation else None)
+            if bulk_return is None:
+                if not any(cap.net == main_rail for cap in comp.bypass_caps):
+                    _withhold_unknown_return(main_rail, kind="bulk_bypass")
+            elif selection.outcome in {"conflict", "out_of_bounds"}:
                 reason = "out_of_range" if selection.outcome == "out_of_bounds" else "missing_basis"
                 _withheld_bypass_trace(comp, net=main_rail, reason=reason, kind="bulk_bypass")
             elif recommendation is not None and recommendation.precedence_policy == "equation":
@@ -1912,7 +2054,7 @@ def auto_generate_bypass_caps(components: list[ComponentDef]) -> int:
                     added += _append_bypass_caps(
                         comp,
                         net=main_rail,
-                        gnd_net=str(recommendation.gnd_net or gnd_net),
+                        gnd_net=bulk_return,
                         value=_format_capacitance_value(recommendation.value),
                         count=recommendation.count,
                         footprint=recommendation.footprint or _AUTO_BYPASS_FP_BULK,
@@ -1952,7 +2094,7 @@ def auto_generate_bypass_caps(components: list[ComponentDef]) -> int:
                 )
                 if decision.finding is None:
                     count_value = recommendation.count if recommendation else 1
-                    selected_gnd = str(recommendation.gnd_net if recommendation and recommendation.gnd_net else gnd_net)
+                    selected_gnd = bulk_return
                     added += _append_bypass_caps(
                         comp,
                         net=main_rail,
