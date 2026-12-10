@@ -21,7 +21,7 @@ FIXTURE = ROOT / "tests" / "fixtures" / "make_preview_pcb.py"
 SVG_NS = "{http://www.w3.org/2000/svg}"
 
 
-def _native_environment():
+def _native_environment(cli):
     python = find_kicad_python()
     footprint_roots = [
         Path(os.getenv("KICAD_FOOTPRINT_DIR", "/usr/share/kicad/footprints")),
@@ -31,12 +31,7 @@ def _native_environment():
     footprints = next((path for path in footprint_roots
                        if (path / "Resistor_SMD.pretty").is_dir()
                        and (path / "Connector_PinHeader_2.54mm.pretty").is_dir()), None)
-    cli = shutil.which("kicad-cli")
-    if not cli:
-        cli = next((str(Path(f"C:/Program Files/KiCad/{version}/bin/kicad-cli.exe"))
-                    for version in ("10.0", "9.0", "8.0")
-                    if Path(f"C:/Program Files/KiCad/{version}/bin/kicad-cli.exe").is_file()), None)
-    if not python or not footprints or not cli:
+    if not python or not footprints:
         reason = "Native board preview needs KiCad pcbnew, kicad-cli, and the standard test footprints"
         if os.getenv("CW_REQUIRE_NATIVE_PCB_TESTS") == "1":
             pytest.fail(reason)
@@ -99,7 +94,7 @@ def _evidence_copy(tmp_path: Path, metadata: dict) -> None:
 def test_native_preview_preserves_board_geometry_and_physical_back_view(tmp_path, request):
     evidence_metadata = {}
     request.addfinalizer(lambda: _evidence_copy(tmp_path, evidence_metadata))
-    python, footprints, cli = _native_environment()
+    python, footprints, cli = _native_environment(request.getfixturevalue("kicad_cli"))
     source = tmp_path / "preview-fixture.kicad_pcb"
     fixture_command = [python, str(FIXTURE), str(footprints), str(source)]
     fixture = subprocess.run(fixture_command, capture_output=True, text=True, timeout=60)

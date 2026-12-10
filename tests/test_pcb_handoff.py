@@ -625,10 +625,9 @@ def test_interrupted_multi_file_publish_restores_prior_bytes(
 def test_authoritative_golden_round_trips_through_kicad_cli(
     tmp_path: Path,
     copper_layers: int,
+    kicad_cli: str,
 ) -> None:
-    cli = os.environ.get("KICAD_CLI") or shutil.which("kicad-cli")
-    if not cli:
-        pytest.skip("KiCad CLI is not available")
+    cli = kicad_cli
     placements = {"U1": (20, 15, 0, "top")}
     result = generate_authoritative_board(
         [_component()],

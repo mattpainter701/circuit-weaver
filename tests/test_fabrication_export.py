@@ -10,7 +10,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from circuit_weaver.drc_runner import _kicad_cli_path
 from circuit_weaver.fabrication_export import GerberExportError, export_gerbers_archive
 from circuit_weaver.kicad_bridge import find_kicad_python
 
@@ -135,13 +134,12 @@ def test_failed_export_preserves_prior_archive_bytes(tmp_path, monkeypatch):
 
 
 @pytest.mark.skip_category("optional-tool")
-def test_native_kicad_export_archives_real_fixture_layers_and_drill(tmp_path):
+def test_native_kicad_export_archives_real_fixture_layers_and_drill(tmp_path, kicad_cli):
     native_python = find_kicad_python()
-    cli = _kicad_cli_path()
     roots = [Path(os.getenv("KICAD_FOOTPRINT_DIR", "/usr/share/kicad/footprints"))]
     roots += [Path(f"C:/Program Files/KiCad/{version}/share/kicad/footprints") for version in ("10.0", "9.0", "8.0")]
     footprint_root = next((root for root in roots if (root / "Resistor_SMD.pretty").is_dir()), None)
-    if not native_python or not cli or not footprint_root:
+    if not native_python or not footprint_root:
         pytest.skip("Native Gerber regression requires KiCad CLI, pcbnew, and standard footprints")
 
     board = tmp_path / "native_rc.kicad_pcb"
@@ -158,7 +156,7 @@ def test_native_kicad_export_archives_real_fixture_layers_and_drill(tmp_path):
     result = export_gerbers_archive(
         board,
         tmp_path / "delivery",
-        kicad_cli=cli,
+        kicad_cli=kicad_cli,
         expected_board_sha256=digest,
     )
     with zipfile.ZipFile(str(result["zip"])) as archive:

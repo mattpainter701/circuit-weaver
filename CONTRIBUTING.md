@@ -64,6 +64,8 @@ python -m pytest tests/test_dispatcher.py -v
 python -m pytest tests/ --cov=src/circuit_weaver
 ```
 
+Tests that need KiCad use the KiCad that `circuit-weaver runtime-info` reports, so an install that is not on `PATH` is still exercised. Without KiCad they are skipped; add `-rs` to list them. Set `CW_REQUIRE_NATIVE_PCB_TESTS=1` to make a missing KiCad a failure instead. In a new test, take `kicad-cli` from the `kicad_cli` fixture and KiCad's Python from `circuit_weaver.kicad_bridge.find_kicad_python()`. Run `pcbnew` code in that interpreter, not in the pytest process.
+
 ### Code Quality Checks
 
 ```bash
