@@ -8,12 +8,25 @@ import os
 import sys
 
 
-def select_scorer(requested=None):
+def select_scorer(requested=None, *, has_regions=False):
+    """Return the native scorer, or ``None`` for the Python reference scorer.
+
+    The native model has no placement-region term. With regions, ``auto``
+    falls back to Python and ``rust`` is refused: an older or current wheel
+    would ignore the regions and rank layouts differently without an error.
+    """
     mode = requested if requested is not None else os.environ.get("CIRCUIT_WEAVER_PLACEMENT_BACKEND", "auto")
     if mode not in {"auto", "python", "rust"}:
         raise ValueError("Placement scoring backend must be auto, python, or rust")
     if mode == "python":
         return None
+    if has_regions:
+        if mode == "auto":
+            return None
+        raise RuntimeError(
+            "The Rust placement scorer does not model placement regions; use the python or auto backend "
+            "for a design with kind: placement_region records"
+        )
     try:
         import circuit_weaver_placement as native
     except ModuleNotFoundError as exc:

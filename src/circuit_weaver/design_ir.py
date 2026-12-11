@@ -55,6 +55,7 @@ _PCB_CONSTRAINT_KINDS = {
     "length_match",
     "net_class",
     "placement",
+    "placement_region",
     "route_channel",
 }
 _BLOCK_RESERVED_KEYS = {
@@ -460,6 +461,11 @@ def _normalize_pcb_constraint(item: dict[str, Any], index: int = 0) -> dict[str,
         from .pcb_keepouts import normalize_copper_pour
 
         normalized = normalize_copper_pour(normalized, index)
+    elif normalized["kind"] == "placement_region":
+        from .placement_regions import normalize_placement_region
+
+        # A region confines parts; a malformed one must not be skipped.
+        normalized = normalize_placement_region(item, index)
     return normalized
 
 
@@ -473,6 +479,11 @@ def _normalize_pcb_constraints(raw: Any) -> list[dict[str, Any]]:
         # Areas are addressed by id on the board; two with one id are rejected here.
         copper_keepouts(normalized)
         copper_pours(normalized)
+    if any(item["kind"] == "placement_region" for item in normalized):
+        from .placement_regions import placement_regions
+
+        # Duplicate ids, overlapping regions and doubly listed parts are rejected here.
+        placement_regions(normalized)
     return normalized
 
 
