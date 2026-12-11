@@ -132,6 +132,149 @@ def _valid_zone_stats(rows: Any, layers: list[str], plan: dict[str, Any], filled
             and math.isclose(round(sum(areas), 6), filled_area_mm2, rel_tol=0.0, abs_tol=1e-6))
 
 
+_REGIONAL_PLAN_KEYS = {"protected_connections", *_OPTIONS}
+
+
+def _validate_regional_plan(value: Any) -> dict[str, Any]:
+    """Validate the fill settings used with authored regions.
+
+    The net and layers of each pour come from the design's ``copper_pour``
+    records, so the plan carries only fill settings and protected paths.
+    """
+    if not isinstance(value, dict) or set(value) != _REGIONAL_PLAN_KEYS:
+        raise ValueError(
+            "With authored copper_pour regions the plan must contain only 'protected_connections', "
+            "'edge_clearance_mm', 'clearance_mm', 'min_thickness_mm', 'thermal_gap_mm' and "
+            "'thermal_spoke_width_mm'; each region names its own net and layers"
+        )
+    checked = _validate_plan({**value, "net": "GND", "layers": ["F.Cu"]})
+    return {key: checked[key] for key in _REGIONAL_PLAN_KEYS}
+
+
+def load_copper_pour_plan(path: str | Path) -> dict[str, Any]:
+    """Load the strict JSON fill settings used with authored regions."""
+    return _validate_regional_plan(
+        json.loads(Path(path).read_text(encoding="utf-8"), object_pairs_hook=_unique_object))
+
+
+def design_copper_pours(design_spec: dict[str, Any] | None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Return the design's authored pour regions and copper keep-outs, refusing conflicts.
+
+    Two regions of different nets that overlap on a layer, and a region that
+    reaches into an area closed to pours, are errors before any board is read.
+    """
+    if not isinstance(design_spec, dict):
+        return [], []
+    from .design_ir import normalize_design_spec
+    from .pcb_keepouts import copper_keepouts, copper_pours, pour_conflicts
+
+    constraints = normalize_design_spec(design_spec).pcb_constraints
+    pours, keepouts = copper_pours(constraints), copper_keepouts(constraints)
+    problems = pour_conflicts(pours, keepouts)
+    if problems:
+        raise ValueError("Copper pour regions are refused: " + "; ".join(problems))
+    return pours, keepouts
+
+
+def add_copper_pours(
+    board_path: str | Path,
+    output_path: str | Path,
+    plan: dict[str, Any],
+    regions: list[dict[str, Any]],
+    *,
+    keepouts: list[dict[str, Any]] | None = None,
+    overwrite: bool = False,
+    kicad_python_path: str | Path | None = None,
+    pre_route: bool = False,
+) -> dict[str, Any]:
+    """Pour each authored net inside its own region on a private board copy.
+
+    Publishes only after the saved fills are verified natively and the board,
+    with its own rules file, passes KiCad DRC.
+    """
+    source, destination = Path(board_path).resolve(), Path(output_path).resolve()
+    try:
+        if not isinstance(pre_route, bool):
+            raise ValueError("pre_route must be a boolean")
+        from .pcb_keepouts import pour_conflicts
+
+        plan = _validate_regional_plan(plan)
+        if not isinstance(regions, list) or not regions:
+            raise ValueError("At least one authored copper_pour region is required")
+        problems = pour_conflicts(regions, keepouts or [])
+        if problems:
+            raise ValueError("Copper pour regions are refused: " + "; ".join(problems))
+        if destination.suffix.lower() != ".kicad_pcb":
+            raise ValueError("Copper-pour output must be a .kicad_pcb file")
+        if source == destination:
+            raise ValueError("Choose a separate output board to preserve the original PCB")
+        if not source.is_file() or source.suffix.lower() != ".kicad_pcb":
+            raise ValueError("Input must be an existing .kicad_pcb board")
+        source_hash = hashlib.sha256(source.read_bytes()).hexdigest()
+        error = _prepare_destination(destination, overwrite=overwrite)
+        if error:
+            raise ValueError(error)
+        with tempfile.TemporaryDirectory(prefix=".cw-copper-pour-", dir=destination.parent) as folder:
+            staged = Path(folder) / destination.name
+            snapshots = _prepare_settings(source, staged)
+            if snapshots[source] != source_hash:
+                raise ValueError("Source board changed during processing")
+            input_drc = run_drc(source, evidence_ledger=EvidenceLedger())
+            _check_snapshots(snapshots)
+            if not input_drc.passed and not (pre_route and _pre_route_drc_allowed(input_drc)):
+                return {"status": "error",
+                        "message": "Input board must pass full KiCad DRC before adding copper pours",
+                        "drc": input_drc.to_dict()}
+            if input_drc.board_sha256 != source_hash:
+                raise ValueError("Input DRC evidence does not match the source board bytes")
+            changed = run_kicad("add_copper_pours", board=str(source), output=str(staged), plan=plan,
+                                regions=regions, pre_route=pre_route, python_path=kicad_python_path)
+            if changed.get("status") != "ok":
+                return changed
+            if not staged.is_file():
+                return {"status": "error", "message": "KiCad copper-pour worker produced no staged board"}
+            report = changed.get("copper_pours")
+            required = (
+                "tracks_preserved", "original_footprints_and_text_preserved", "original_board_geometry_preserved",
+                "keepout_areas_preserved", "saved_fill_geometry_verified", "saved_connectivity_verified",
+            )
+            rows = report.get("regions") if isinstance(report, dict) else None
+            if (not isinstance(report, dict) or report.get("status") != "ok"
+                    or any(report.get(key) is not True for key in required)
+                    or report.get("track_count_before") != report.get("track_count_after")
+                    or not isinstance(rows, list) or len(rows) != len(regions)
+                    or any(not isinstance(row, dict) or row.get("id") != region["id"]
+                           or row.get("net") != region["net"] or row.get("layers") != region["layers"]
+                           or not isinstance(row.get("zone_stats"), list)
+                           or len(row["zone_stats"]) != len(region["layers"])
+                           or any(not isinstance(stat, dict) or stat.get("net") != region["net"]
+                                  or stat.get("layer_name") != layer or stat.get("island_count") != 0
+                                  or isinstance(stat.get("area_mm2"), bool)
+                                  or not isinstance(stat.get("area_mm2"), (int, float))
+                                  or not math.isfinite(stat["area_mm2"]) or stat["area_mm2"] <= 0
+                                  for stat, layer in zip(row["zone_stats"], region["layers"]))
+                           for row, region in zip(rows, regions))):
+                return {"status": "error", "message": "Native worker did not verify every copper pour's fill, "
+                        "connectivity and preservation; output was not published", "copper_pours": report}
+            _restore_settings(source, staged, snapshots)
+            drc = run_drc(staged, evidence_ledger=EvidenceLedger())
+            if not drc.passed and not (pre_route and _pre_route_drc_allowed(drc)):
+                return {"status": "error",
+                        "message": "Copper-pour board failed full KiCad DRC; output was not published",
+                        "drc": drc.to_dict(), "copper_pours": report}
+            if drc.board_sha256 != hashlib.sha256(staged.read_bytes()).hexdigest():
+                raise ValueError("Final DRC evidence does not match the staged copper-pour board bytes")
+            _publish(staged, destination, snapshots, overwrite)
+        return {"status": "ok", "output_path": str(destination), "output_kind": "copper_pour_kicad_board",
+                "source_sha256": source_hash, "copper_pours": report,
+                "rule_areas": changed.get("rule_areas", []),
+                "drc": {**drc.to_dict(), "board": str(destination)}, "fabrication_ready": False,
+                "routing_complete": not pre_route, "requires_route": bool(pre_route),
+                "pre_route": bool(pre_route)}
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        return {"status": "error", "message": str(exc)}
+
+
 def add_ground_plane(
     board_path: str | Path,
     output_path: str | Path,

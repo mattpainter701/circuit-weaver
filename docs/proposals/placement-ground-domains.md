@@ -2,8 +2,20 @@
 
 Status: proposal. Tracks issue #78 (placement ignores ground domains; connectors are not placed at a board edge).
 
-Stage 0 below is implemented: placement now reports `ground-domains-not-separated`
-([validation codes](../validation-codes.md#ground-domains-in-placement)). Nothing else in this note exists yet.
+Implemented so far:
+
+- Stage 0: placement reports `ground-domains-not-separated`
+  ([validation codes](../validation-codes.md#ground-domains-in-placement)).
+- Stage 1: `kind: isolation` records, the net-to-domain map, two-sided KiCad rules written by `build`
+  ([validation codes](../validation-codes.md#isolation-between-domains)).
+- Part of stage 4: an authored copper keep-out (`kind: keepout` with `excludes`) reaches the board as a KiCad rule area
+  and the router respects it. The strip is authored, not derived from domain regions.
+- Outside the staged plan: `kind: copper_pour` regions, so each domain can have its own ground pour
+  ([design IR schema](../design-ir-schema.md#pcb-constraints)).
+
+Domain-aware automatic placement (stages 2, 3 and 5) does not exist. Today an isolated board is laid out by fixing each
+part with `kind: placement`, drawing the barrier as a copper keep-out and declaring the distance; the workflow then
+enforces both through `route`. The sections below describe the engine before stage 1 unless they say otherwise.
 
 ## The gap
 
@@ -66,6 +78,18 @@ Without it a connector only has the soft nearest-edge term, which loses to conne
 - Only `pcb_handoff.generate_authoritative_board` writes the rendered `.kicad_dru`. The workflow `build` stage (`schematic_pcb.py`) sets one default net-class clearance (`clearance_mm`) and does not compile `pcb_constraints`.
 - `autoroute.export_dsn` uses KiCad's Specctra export. Freerouting sees the board's net classes, not `.kicad_dru` rules. Post-route `drc_runner.run_drc` does apply `.kicad_dru`.
 
+Since stage 1:
+
+- `pcb_isolation.net_domain_map` assigns every net to a domain and `isolation_plan` resolves the records against it.
+  `pcb_constraints.compile_isolation_constraints` makes one `isolation` constraint per covered pair and
+  `render_kicad_dru_report` renders it two-sided. A constraint that cannot be rendered is listed in `unemitted`.
+- The workflow `build` stage (`build-pcb --design`) writes `<board>.kicad_dru` with these rules only, proves on a probe
+  board that KiCad applies them, and writes authored copper keep-outs as rule areas. `compile_pcb_constraints` is still
+  not part of the workflow.
+- KiCad's Specctra export carries rule areas as `keepout` records, so Freerouting keeps out of an authored barrier.
+  It still does not read `.kicad_dru`: a domain-to-domain distance is enforced by the post-route DRC, and made routable
+  by a barrier at least as wide as the declared clearance.
+
 ### Native scorer
 
 `placement_scoring._model` compiles the cost into indexed terms for `native/placement` (`model.rs` `Model`, `score.rs` `total_cost`). `select_scorer` requires `MODEL_VERSION == 1`. `Model` is deserialized without `deny_unknown_fields`, so an older wheel ignores a field it does not know. `tests/test_placement_scoring.py` checks parity and is skipped when the wheel is not installed.
@@ -108,7 +132,7 @@ A user can already fix or edge-pin individual parts. There is no way to name a g
 
 ## Declared inter-domain clearance
 
-Proposed `pcb_constraints` record. Values are always authored; the tool supplies no default and makes no compliance claim.
+Implemented (stage 1). Values are always authored; the tool supplies no default and makes no compliance claim.
 
 ```yaml
 pcb_constraints:
@@ -122,15 +146,37 @@ pcb_constraints:
 
 Fail closed: an unknown domain net, a pair already merged by `ground_bridges`, a missing `reason`, a non-positive number, or a signal net used by single-ground parts of two domains is an error.
 
-What it would touch:
+Also an error: a pair covered by two records, and a record for every pair in a design with fewer than two domains.
+Creepage below clearance and unknown keys are rejected with the other malformed cases.
 
-- `design_ir._normalize_pcb_constraint` and `pcb_contracts.PCB_CONSTRAINT_CLASSES` for the new class.
-- A net-to-domain map (extend `infer_rail_returns` to report nets that return to two domains).
-- `pcb_constraints.compile_pcb_constraints` and `render_kicad_dru_report`: two-sided conditions (`A` in one domain and `B` in the other) with `clearance` and `creepage` constraints. How membership is written in the condition (an extra net class per net, or the nets enumerated) must be checked against the KiCad versions the tool supports. Records that cannot be rendered must stay in `unemitted`.
-- The workflow `build` stage, which must write these rules; today only `pcb_handoff` writes a `.kicad_dru`.
-- Placement: the region gap, and courtyard distance between parts of different domains.
-- Routing: Freerouting does not read the rule. The gate is the existing post-route DRC, which reads `.kicad_dru`. To make routing succeed, either add a copper keepout strip between regions (cut around spanning footprints) before DSN export, or write class-to-class clearances into the DSN (`autoroute._transform_specctra_clearance_margin` is an existing DSN rewrite).
-- The warning: `inter_domain_clearance_declared` becomes true only when every remaining domain pair is covered.
+What was built:
+
+- `design_ir._normalize_pcb_constraint` and `pcb_contracts.PCB_CONSTRAINT_CLASSES` carry the new class.
+- The net-to-domain map is `pcb_isolation.net_domain_map`. It reports nets with evidence for two domains
+  (`spanning_nets`) and nets with none (`unassigned_nets`, a warning). `infer_rail_returns` is unchanged.
+- Rendering uses two-sided conditions with `clearance` and `creepage` constraints. Membership is written as enumerated
+  net names (`A.NetName == '...' || ...`), not as a net class per domain. A net class would have to be assigned through
+  patterns in the project file, which the workflow treats as authored and which changes the classes exported to the
+  router for every design. Enumerated names keep the rule inside the rules file. Checked against `kicad-cli pcb drc`
+  10.0: the rule fires whichever domain KiCad meets first, `creepage` is accepted, and net names with `/`, spaces and
+  parentheses match. A name containing a quote or backslash cannot be written and leaves the rule in `unemitted`.
+- KiCad drops a rules file it cannot parse and reports nothing. `build` therefore proves every rule on a probe board
+  (two tracks of the two domains 0.1 mm apart must be reported under the rule name) and publishes nothing otherwise.
+  This is also what fails closed on a KiCad version that does not know a constraint.
+- The workflow `build` stage writes the rules after its footprint DRC. Seed positions are not a placement, so the rules
+  are first evaluated by the DRC of `place`, then of `route`.
+- The warning: `inter_domain_clearance_declared` is true only when every remaining domain pair is covered.
+
+Still open:
+
+- Placement: the region gap, and courtyard distance between parts of different domains (stage 2).
+- Routing: Freerouting does not read the rule. An authored keep-out strip between the sections keeps the router out of
+  the gap. Deriving the strip from domain regions, cut around spanning footprints, or writing class-to-class clearances
+  into the DSN, is stage 4.
+- Observed with Freerouting 2.4.1: it never routed into a keep-out area, on either layer. When a net had to detour
+  around an area on all layers that was about 3 mm or more in both directions, it left the net unrouted, and `route`
+  failed without publishing a board. Narrower areas, single-layer areas and a full barrier that no net crosses routed
+  normally.
 
 Open question: `ground_bridges` merges domains for validation. A net tie really makes one domain. A safety capacitor across a barrier does not remove the isolation requirement, yet today it hides the second domain from placement and from the warning. `ground_bridges` needs a way to say that isolation is retained, or such joins need a different declaration.
 
@@ -149,8 +195,8 @@ Open question: `ground_bridges` merges domains for validation. A net tie really 
 | Stage | Change | Acceptance |
 |-|-|-|
 | 0 (done) | `ground-domains-not-separated` warning in `validate`, `placement_readiness.json`, placement review files and `place-pcb`; `placed_extents.overlapping_domain_pairs` | `tests/test_placement_ground_domains.py`: two-domain design warns in all surfaces and no stage fails; single-domain and bridged designs get nothing; a bridge declaration changes no placement. |
-| 1 | `kind: isolation` schema and validation; net-to-domain map; DRU rendering; `build` writes the rules | Normalization rejects each malformed case; a fixture board with tracks of two domains closer than the clearance fails KiCad DRC and passes when moved apart; no record lands in `unemitted`; the warning says a clearance is declared and placement still does not separate. |
+| 1 (done) | `kind: isolation` schema and validation; net-to-domain map; DRU rendering; `build` writes the rules | `tests/test_isolation_rules.py`, `tests/test_isolated_board_workflow.py`: normalization rejects each malformed case; a fixture board with tracks of two domains closer than the clearance fails KiCad DRC and passes when moved apart; no record lands in `unemitted`; the warning says a clearance is declared and placement still does not separate. |
 | 2 | Domain regions in the Python optimizer; native scorer bypassed when regions exist | Generic two-domain and five-domain fixtures: `overlapping_domain_pairs == []`; minimum courtyard distance between parts of different domains is at least the declared clearance; every spanning part lies in the strip between its two regions; an impossible split is a blocking finding; `placement_result.json` of the single-domain samples is byte-identical before and after; all `tests/test_placement*.py` pass unchanged. The warning is dropped only when the measurement holds. |
 | 3 | Region term in `native/placement`, `MODEL_VERSION` 2 | `tests/test_placement_scoring.py` parity cases include regions; the Python and native runs select the same layout on the fixtures; wheels rebuilt. |
-| 4 | Routing honours the gap (keepout strip or DSN clearance classes) | The five-domain fixture routes and passes DRC with the isolation rules; no track of one domain enters another domain's region. |
+| 4 (authored strip done) | Routing honours the gap (keepout strip or DSN clearance classes) | Done for a strip the design authors as a copper keep-out (`tests/test_copper_keepouts.py`, `tests/test_isolated_board_workflow.py`: a two-domain fixture routes and passes DRC with the isolation rules and no copper enters the strip). Open: the strip derived from regions; the five-domain fixture; no track of one domain enters another domain's region. |
 | 5 | Field connectors of a domain default to the outer edge of that domain's region, through the existing edge rule, only when no edge is authored | Connectors of each domain end within `max_distance_mm` of a board edge inside their region; authored edge and fixed constraints are unchanged. |

@@ -407,6 +407,208 @@ def apply(board, pcbnew, *, net="GND", layers=("F.Cu", "B.Cu"), options=None,
             "routing_complete": not pre_route, "requires_route": bool(pre_route)}
 
 
+POUR_NAME_PREFIX = "cw-pour:"
+
+
+def _is_rule_area(zone):
+    member = getattr(zone, "GetIsRuleArea", None)
+    return bool(member()) if callable(member) else False
+
+
+def _rule_area_blocks_pours(zone):
+    for name in ("GetDoNotAllowZoneFills", "GetDoNotAllowCopperPour"):
+        member = getattr(zone, name, None)
+        if callable(member):
+            return bool(member())
+    # Unknown restriction API: treat the area as closed to pours.
+    return True
+
+
+def _rects_overlap(a, b):
+    return a[0] < b[2] - 1e-9 and b[0] < a[2] - 1e-9 and a[1] < b[3] - 1e-9 and b[1] < a[3] - 1e-9
+
+
+def _protected_rows(board, pcbnew, protected_connections):
+    """Check every protected pad pair has a trace-only route; return its report rows."""
+    pads = _pad_map(board)
+    rows = []
+    trace_graph = CopperGraph(board, pcbnew)
+    for index, row in enumerate(protected_connections):
+        if not isinstance(row, dict) or not all(k in row for k in ("from_ref", "from_pad", "to_ref", "to_pad")):
+            raise ValueError(f"protected_connections[{index}] must identify two physical pads")
+        keys = ((str(row["from_ref"]), str(row["from_pad"])), (str(row["to_ref"]), str(row["to_pad"])))
+        if any(key not in pads for key in keys):
+            raise ValueError(f"protected_connections[{index}] names an unknown physical pad")
+        first_net, last_net = str(pads[keys[0]][0].GetNetname()), str(pads[keys[1]][0].GetNetname())
+        if not first_net or first_net != last_net:
+            raise ValueError(f"protected_connections[{index}] endpoints must use the same assigned net")
+        _ensure_protected_endpoints_unambiguous((pads[keys[0]], pads[keys[1]]), index)
+        route = _trace_route(trace_graph, {"from_ref": keys[0][0], "from_pad": keys[0][1],
+                                           "to_ref": keys[1][0], "to_pad": keys[1][1]})
+        rows.append({"from_ref": keys[0][0], "from_pad": keys[0][1],
+                     "to_ref": keys[1][0], "to_pad": keys[1][1], **route})
+    return rows
+
+
+def _validated_regions(board, pcbnew, regions, bounds, layer_ids):
+    """Resolve authored regions to board rectangles, refusing every conflict."""
+    if not isinstance(regions, (list, tuple)) or not regions:
+        raise ValueError("regional copper pours require at least one authored region")
+    x0, y0, x1, y1 = bounds
+    nets = {str(item.GetNetname()): item for item in board.GetNetInfo().NetsByName().values()}
+    resolved, seen = [], set()
+    for region in regions:
+        if not isinstance(region, dict) or not all(
+                key in region for key in ("id", "net", "layers", "x_mm", "y_mm", "width_mm", "height_mm")):
+            raise ValueError("each copper pour region needs id, net, layers and a rectangle")
+        region_id, net = str(region["id"]), str(region["net"])
+        if not region_id or region_id in seen:
+            raise ValueError(f"copper pour region id {region_id!r} is empty or repeated")
+        seen.add(region_id)
+        layers = region["layers"]
+        if (not isinstance(layers, (list, tuple)) or not layers or len(set(layers)) != len(layers)
+                or any(not isinstance(name, str) or name not in layer_ids for name in layers)):
+            raise ValueError(f"copper pour '{region_id}' must name unique enabled copper layers of this board")
+        net_item = nets.get(net)
+        if net_item is None or int(net_item.GetNetCode()) <= 0:
+            raise ValueError(f"copper pour '{region_id}': board has no assigned {net!r} net")
+        values = [region[key] for key in ("x_mm", "y_mm", "width_mm", "height_mm")]
+        if any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) for v in values):
+            raise ValueError(f"copper pour '{region_id}' has a non-numeric rectangle")
+        left, top = x0 + float(values[0]), y0 + float(values[1])
+        rect = (left, top, left + float(values[2]), top + float(values[3]))
+        if values[2] <= 0 or values[3] <= 0 or rect[0] < x0 - 1e-6 or rect[1] < y0 - 1e-6 \
+                or rect[2] > x1 + 1e-6 or rect[3] > y1 + 1e-6:
+            raise ValueError(f"copper pour '{region_id}' must be a non-empty rectangle inside the board outline")
+        resolved.append({"id": region_id, "net": net, "net_item": net_item, "layers": list(layers), "rect": rect})
+    for index, first in enumerate(resolved):
+        for second in resolved[index + 1:]:
+            if set(first["layers"]) & set(second["layers"]) and _rects_overlap(first["rect"], second["rect"]):
+                raise ValueError(
+                    f"copper pours '{first['id']}' ({first['net']}) and '{second['id']}' ({second['net']}) overlap "
+                    "on a shared layer"
+                )
+    copper_names = {layer_id: name for name, layer_id in layer_ids.items()}
+    for zone in board.Zones():
+        if not _is_rule_area(zone) or not _rule_area_blocks_pours(zone):
+            continue
+        box = zone.Outline().BBox()
+        area = (pcbnew.ToMM(box.GetLeft()), pcbnew.ToMM(box.GetTop()),
+                pcbnew.ToMM(box.GetRight()), pcbnew.ToMM(box.GetBottom()))
+        area_layers = {copper_names[int(v)] for v in zone.GetLayerSet().Seq() if int(v) in copper_names}
+        for region in resolved:
+            if area_layers & set(region["layers"]) and _rects_overlap(region["rect"], area):
+                raise ValueError(
+                    f"copper pour '{region['id']}' ({region['net']}) reaches into the copper keep-out "
+                    f"{zone.GetZoneName() or 'area'}"
+                )
+    return resolved
+
+
+def apply_regions(board, pcbnew, *, regions, options=None, protected_connections=(), pre_route=False):
+    """Pour each authored net inside its own rectangle on its own layers.
+
+    Several isolated sections can each get a ground pour in one run. Refuses a
+    board with existing copper zones, regions of different nets that overlap
+    on a layer, and a region that reaches into an area closed to pours.
+    Rule areas stay; existing copper objects are preserved.
+    """
+    options = dict(options or {})
+    if not isinstance(pre_route, bool):
+        raise ValueError("pre_route must be a boolean")
+    if any(not _is_rule_area(zone) for zone in board.Zones()):
+        raise ValueError("regional copper pours require a board without existing copper zones")
+    layer_ids = _copper_layer_ids(board, pcbnew)
+    bounds = _outline_bounds(board, pcbnew)
+    resolved = _validated_regions(board, pcbnew, regions, bounds, layer_ids)
+    rows = _protected_rows(board, pcbnew, protected_connections)
+    edge_clearance = _number(options, "edge_clearance_mm", 0.5)
+    before = sum(1 for _ in board.GetTracks())
+    created = []
+    for region in resolved:
+        left, top, right, bottom = region["rect"]
+        # Keep the authored rectangle, pulled back from the board edge only.
+        # _create_zone insets its bounds by the edge clearance on every side.
+        outline = (max(left, bounds[0] + edge_clearance) - edge_clearance,
+                   max(top, bounds[1] + edge_clearance) - edge_clearance,
+                   min(right, bounds[2] - edge_clearance) + edge_clearance,
+                   min(bottom, bounds[3] - edge_clearance) + edge_clearance)
+        for name in region["layers"]:
+            zone = _create_zone(board, pcbnew, region["net_item"], layer_ids[name], outline, options)
+            zone.SetZoneName(POUR_NAME_PREFIX + region["id"])
+            created.append((region, name, zone))
+    filler = pcbnew.ZONE_FILLER(board)
+    if not filler.Fill(board.Zones()):
+        raise ValueError("KiCad native zone fill failed")
+    after = sum(1 for _ in board.GetTracks())
+    if before != after:
+        raise ValueError("copper pour fill changed the existing track/via inventory")
+    report_regions = []
+    for region in resolved:
+        stats = []
+        for owner, name, zone in created:
+            if owner is not region:
+                continue
+            if not zone.IsFilled() or not zone.HasFilledPolysForLayer(zone.GetLayer()):
+                raise ValueError(f"copper pour '{region['id']}' on {name} has no copper: nothing of "
+                                 f"{region['net']} inside the region connects to it")
+            stats.append(_zone_stats(zone, pcbnew, name))
+        report_regions.append({"id": region["id"], "net": region["net"], "layers": list(region["layers"]),
+                               "rect_mm": [round(v, 6) for v in region["rect"]], "zone_stats": stats,
+                               "filled_area_mm2": round(sum(row["area_mm2"] for row in stats), 6)})
+    nets = sorted({region["net"] for region in resolved})
+    unconnected = _unconnected_plane_pads_by_net(board, nets)
+    if not pre_route and any(unconnected.values()):
+        listed = ", ".join(f"{net}: {', '.join(pads)}" for net, pads in unconnected.items() if pads)
+        raise ValueError("filled copper pours leave pads of their nets unconnected: " + listed)
+    return {"status": "ok", "regions": report_regions, "nets": nets, "added_zones": len(created),
+            "filled_area_mm2": round(sum(row["filled_area_mm2"] for row in report_regions), 6),
+            "track_count_before": before, "track_count_after": after, "tracks_preserved": True,
+            "protected_connections": rows, "unconnected_pads_by_net": unconnected,
+            "routing_complete": not pre_route, "requires_route": bool(pre_route)}
+
+
+def verify_regions(board, pcbnew, expected_report, *, protected_connections=(), pre_route=False):
+    """Verify every regional pour after saving and reloading the board."""
+    layer_ids = _copper_layer_ids(board, pcbnew)
+    by_key = {}
+    for zone in board.Zones():
+        if _is_rule_area(zone):
+            continue
+        name = str(zone.GetZoneName())
+        key = (name, int(zone.GetLayer()))
+        if not name.startswith(POUR_NAME_PREFIX) or key in by_key:
+            raise ValueError("saved board has an unexpected or duplicated copper zone")
+        by_key[key] = zone
+    expected_keys = set()
+    for region in expected_report.get("regions", []):
+        stats = []
+        for name in region["layers"]:
+            key = (POUR_NAME_PREFIX + region["id"], layer_ids[name])
+            expected_keys.add(key)
+            zone = by_key.get(key)
+            if zone is None or str(zone.GetNetname()) != region["net"]:
+                raise ValueError(f"saved board lost copper pour '{region['id']}' on {name}")
+            if not zone.IsFilled() or not zone.HasFilledPolysForLayer(zone.GetLayer()):
+                raise ValueError(f"saved copper pour '{region['id']}' on {name} is not filled")
+            stats.append(_zone_stats(zone, pcbnew, name))
+            _zone_pad_anchors(board, zone)
+        if stats != region["zone_stats"]:
+            raise ValueError(f"saved fill of copper pour '{region['id']}' differs from the native fill report")
+    if set(by_key) != expected_keys:
+        raise ValueError("saved board copper zones do not match the authored pours")
+    unconnected = _unconnected_plane_pads_by_net(board, expected_report.get("nets", []))
+    if not pre_route and any(unconnected.values()):
+        raise ValueError("saved copper pours leave pads of their nets unconnected")
+    if expected_report.get("track_count_before") != sum(1 for _ in board.GetTracks()):
+        raise ValueError("saved board track/via inventory count differs from source")
+    rows = _protected_rows(board, pcbnew, protected_connections)
+    if rows != expected_report.get("protected_connections"):
+        raise ValueError("saved board changed a protected trace-only path")
+    return {"status": "ok", "saved_fill_geometry_verified": True, "saved_connectivity_verified": True,
+            "unconnected_pads_by_net": unconnected, "protected_connections": rows}
+
+
 def verify(board, pcbnew, expected_report, *, net="GND", layers=("F.Cu", "B.Cu"),
            protected_connections=(), pre_route=False):
     """Verify native zone fill and connectivity after saving and reloading."""

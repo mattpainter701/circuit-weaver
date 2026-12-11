@@ -31,7 +31,11 @@ _CONSTRAINT_ID_RE = re.compile(r"^PCBC-[A-Z_]+-[0-9a-f]{12}$")
 _EVIDENCE_ID_RE = re.compile(r"^EV-[A-Z_]+-[0-9a-f]{12}$")
 
 PCB_CONSTRAINT_CLASSES: Final = frozenset(
-    {"net_class", "diff_pair", "width", "clearance", "via", "impedance", "length", "keepout", "placement"}
+    {
+        "net_class", "diff_pair", "width", "clearance", "via", "impedance", "length", "keepout", "placement",
+        # Authored copper distance between two ground domains (two-sided rule).
+        "isolation",
+    }
 )
 PCB_CONSTRAINT_ORIGINS: Final = frozenset({"calculated", "user", "manufacturer", "fab_profile"})
 

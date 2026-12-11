@@ -545,6 +545,19 @@ def _build_constraint_plan(
             continue
 
         if kind == "keepout":
+            from .pcb_keepouts import keepout_excludes_footprints
+
+            if not keepout_excludes_footprints(raw):
+                # The area keeps copper out, not parts: a part may straddle it.
+                plan.deferred.append(
+                    {
+                        "index": index,
+                        "kind": kind,
+                        "target": target,
+                        "reason": "Keep-out excludes copper only; parts are not kept out of it.",
+                    }
+                )
+                continue
             keepout = _normalize_keepout(raw, index)
             if keepout is None:
                 plan.unsupported.append(

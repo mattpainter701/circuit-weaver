@@ -11,11 +11,13 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import re
 import shutil
 import subprocess
 import tempfile
 import xml.etree.ElementTree as ET
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -626,6 +628,189 @@ def _restore_authored_project_settings(
     return restored
 
 
+def _authored_board_rules(
+    design_spec: dict[str, Any] | None, width_mm: Any, height_mm: Any,
+) -> dict[str, Any] | None:
+    """Return the design's board-affecting rule records, or ``None`` when it has none.
+
+    Malformed records raise here, before any native tool runs.
+    """
+    if design_spec is None:
+        return None
+    if not isinstance(design_spec, dict):
+        raise ValueError("design_spec must be a design mapping")
+    from .design_ir import normalize_design_spec
+    from .pcb_keepouts import copper_keepouts
+
+    ir = normalize_design_spec(design_spec)
+    keepouts = copper_keepouts(ir.pcb_constraints)
+    sized = all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (width_mm, height_mm))
+    for area in keepouts:
+        if sized and (
+            area["x_mm"] < 0 or area["y_mm"] < 0
+            or area["x_mm"] + area["width_mm"] > float(width_mm) + 1e-6
+            or area["y_mm"] + area["height_mm"] > float(height_mm) + 1e-6
+        ):
+            raise ValueError(
+                f"Copper keep-out '{area['id']}' reaches outside the {float(width_mm):g} x {float(height_mm):g} mm "
+                "board outline"
+            )
+    from .pcb_isolation import isolation_plan, isolation_records
+
+    isolation = None
+    if isolation_records(ir.pcb_constraints):
+        from .design_loader import compile_design_ir
+
+        compiled = compile_design_ir(design_spec, enrich_parts=False)
+        plan = isolation_plan(compiled.ir.pcb_constraints, compiled.components, compiled.ir.ground_bridges)
+        if plan["errors"]:
+            raise ValueError(
+                "Isolation records cannot be enforced: "
+                + "; ".join(f"{row['code']}: {row['message']}" for row in plan["errors"])
+            )
+        isolation = {"ir": compiled.ir, "components": compiled.components}
+    if not keepouts and isolation is None:
+        return None
+    return {"keepouts": keepouts, "isolation": isolation}
+
+
+_GENERATED_RULES_MARKER = "# circuit-weaver-isolation-rules"
+
+
+def _is_generated_rules_file(path: Path) -> bool:
+    try:
+        return _GENERATED_RULES_MARKER in path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return False
+
+
+def _write_isolation_rules(isolation: dict[str, Any], rules_file: Path, model: dict[str, Any]) -> dict[str, Any]:
+    """Render the design's isolation rules beside the staged board, failing closed."""
+    from .pcb_constraints import compile_isolation_constraints, render_kicad_dru_report
+    from .pcb_isolation import probe_isolation_rules
+
+    if rules_file.exists():
+        raise RuntimeError(
+            "The source project already has a design-rules file; the design's isolation rules are not merged "
+            "into authored rules. Remove one of the two."
+        )
+    net_refs: dict[str, set[str]] = {}
+    for component in model["components"]:
+        for net in component.get("nets", {}).values():
+            if net:
+                net_refs.setdefault(str(net), set()).add(str(component["reference"]))
+    compilation, report = compile_isolation_constraints(
+        isolation["ir"], isolation["components"], board_nets=model["nets"], net_refs=net_refs,
+    )
+    rendered = render_kicad_dru_report(compilation)
+    report["requested_ids"] = rendered["requested_ids"]
+    report["emitted_ids"] = rendered["emitted_ids"]
+    report["unemitted"] = rendered["unemitted"]
+    if rendered["unemitted"]:
+        detail = "; ".join(f"{row['id']}: {row['reason']}" for row in rendered["unemitted"])
+        raise RuntimeError(f"Isolation rule(s) could not be written as KiCad rules and are not enforced: {detail}")
+    rules_file.write_text(str(rendered["text"]), encoding="utf-8")
+    probe = probe_isolation_rules(str(rendered["text"]), [
+        {"id": item.id, "nets": [item.params["nets"][0], item.params["other_nets"][0]],
+         "creepage": "creepage" in item.params}
+        for item in compilation.constraints
+    ])
+    report["kicad_probe"] = probe
+    if probe["status"] != "active":
+        rules_file.unlink()
+        reason = probe.get("reason") or ", ".join(
+            f"{row['id']} ({'/'.join(row['not_reported'])} not reported)" for row in probe["inactive"]
+        )
+        raise RuntimeError(f"KiCad does not apply the written isolation rules; nothing was published: {reason}")
+    report["status"] = "written"
+    report["rules_file"] = rules_file.name
+    return report
+
+
+def _write_authored_board_rules(
+    authored: dict[str, Any], staged_board: Path, staging: Path, python: str, project: Path,
+    timeout: int, protected_settings: dict[Path, str], model: dict[str, Any],
+) -> dict[str, Any]:
+    """Write authored keep-out areas and isolation rules for the staged board.
+
+    Runs after the footprint-level DRC of the seed layout. Seed positions are
+    not a placement, so copper that breaks these rules at this stage is
+    counted, not rejected; ``place`` and ``route`` reject it on the placed
+    and routed board, where DRC reads the same rules file.
+    """
+    from .kicad_bridge import run_kicad
+
+    report: dict[str, Any] = {}
+    allowed_types = {"unconnected_items"}
+    keepouts = authored.get("keepouts") or []
+    if keepouts:
+        work = staging / "authored-areas"
+        work.mkdir()
+        candidate = work / staged_board.name
+        written = run_kicad(
+            "add_rule_areas", board=str(staged_board), output=str(candidate), areas=keepouts,
+            python_path=python, timeout=timeout,
+        )
+        if written.get("status") != "ok" or not candidate.is_file():
+            raise RuntimeError(f"Could not write copper keep-out areas: {written.get('message', 'no board produced')}")
+        expected = sorted(f"cw-keepout:{area['id']}" for area in keepouts)
+        on_board = {row["name"]: row for row in written.get("rule_areas") or []}
+        if (written.get("saved_rule_areas_verified") is not True
+                or sorted(written.get("added_rule_areas") or []) != expected or sorted(on_board) != expected):
+            raise RuntimeError("KiCad did not retain exactly the authored copper keep-out areas")
+        for area in keepouts:
+            row = on_board[f"cw-keepout:{area['id']}"]
+            if (set(row["excludes"]) != set(area["excludes"])
+                    or (area["layers"] and set(area["layers"]) != set(row["layers"]))
+                    or not row["layers"]
+                    or any(abs(row[key] - area[key]) > 1e-4 for key in ("width_mm", "height_mm"))):
+                raise RuntimeError(f"Saved keep-out '{area['id']}' does not match its authored restrictions")
+        os.replace(candidate, staged_board)
+        _check_snapshot(protected_settings)
+        allowed_types.add("items_not_allowed")
+        report["copper_keepouts"] = {
+            "status": "written",
+            "count": len(keepouts),
+            "areas": [
+                {**area, "layers": on_board[f"cw-keepout:{area['id']}"]["layers"],
+                 "kicad_rule_area": f"cw-keepout:{area['id']}"}
+                for area in keepouts
+            ],
+            "saved_and_reloaded": True,
+            "seed_layout_pads_inside": written.get("rule_area_pad_conflicts") or [],
+            "note": (
+                "Authored areas written as KiCad rule areas. Parts are still at seed positions here; "
+                "a pad inside an area that excludes tracks or pads is rejected after placement."
+            ),
+        }
+    if authored.get("isolation") is not None:
+        report["isolation_rules"] = _write_isolation_rules(
+            authored["isolation"], staged_board.with_suffix(".kicad_dru"), model,
+        )
+        allowed_types.update({"clearance", "creepage"})
+    drc = run_drc(staged_board, evidence_ledger=EvidenceLedger(), project_context=project)
+    raw = drc.raw_report if isinstance(drc.raw_report, dict) else {}
+    rows = [row for row in raw.get("violations", []) if isinstance(row, dict)]
+    unexpected = sorted({
+        str(row.get("type")) for row in rows
+        if str(row.get("severity") or "error").lower() in {"error", "fatal"} and row.get("type") not in allowed_types
+    })
+    if drc.status != "ok" or unexpected:
+        raise RuntimeError(
+            "Prototype board failed DRC after the authored board rules were written: "
+            + (drc.failure_reason or ", ".join(unexpected))
+        )
+    report["authored_rules_drc"] = {
+        "status": drc.status,
+        "board_sha256": drc.board_sha256,
+        "seed_layout_findings": dict(sorted(Counter(
+            str(row.get("type")) for row in rows if row.get("type") in allowed_types - {"unconnected_items"}
+        ).items())),
+        "scope": "rules load and apply; seed positions are judged after placement",
+    }
+    return report
+
+
 def schematic_to_pcb(
     schematic_path: str | Path,
     output_path: str | Path,
@@ -638,11 +823,18 @@ def schematic_to_pcb(
     overwrite: bool = False,
     kicad_python_path: str | Path | None = None,
     project_root: str | Path | None = None,
+    design_spec: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Create and validate a review-only pad-bearing PCB from a real schematic."""
+    """Create and validate a review-only pad-bearing PCB from a real schematic.
+
+    ``design_spec`` supplies the design's authored board rules (copper
+    keep-out areas). Without it, or when the design declares none, the board
+    and its sidecars are exactly what they were before these records existed.
+    """
     source = Path(schematic_path).expanduser().resolve()
     target = Path(output_path).expanduser().resolve()
     try:
+        authored = _authored_board_rules(design_spec, width_mm, height_mm)
         if source.suffix.lower() != ".kicad_sch" or not source.is_file():
             raise ValueError("Input must be an existing .kicad_sch schematic")
         copper_layers = validate_copper_layers(copper_layers)
@@ -707,6 +899,12 @@ def schematic_to_pcb(
                     else None
                 )
                 destination_hash = hashlib.sha256(destination_settings.read_bytes()).hexdigest()
+                if (suffix == ".kicad_dru" and source_hash is None and authored is not None
+                        and authored.get("isolation") is not None
+                        and _is_generated_rules_file(destination_settings)):
+                    # A rules file this command generated earlier is replaced
+                    # by the rules of the current design, never kept or merged.
+                    continue
                 if source_hash is None or source_hash != destination_hash:
                     raise ValueError(
                         "Output has unrelated project settings; choose a fresh output name: "
@@ -817,6 +1015,11 @@ def schematic_to_pcb(
                 if drc.status != "ok":
                     details = "; ".join(item for item in (drc.failure_reason, details) if item)
                 raise RuntimeError(f"Prototype board failed physical DRC validation: {details or drc.status}")
+            authored_report = None
+            if authored is not None:
+                authored_report = _write_authored_board_rules(
+                    authored, staged_board, staging, python, project, worker_timeout, restored_settings, model,
+                )
             _check_snapshot(source_snapshot)
             _check_snapshot(source_settings_snapshot)
             publications = [(staged_board, target)]
@@ -874,6 +1077,8 @@ def schematic_to_pcb(
                     "scope": "copper_count_and_order_only; dielectric_and_impedance_not_assessed",
                 },
             }
+            if authored_report is not None:
+                validation.update(authored_report)
             if physical_only_components:
                 validation["physical_only_components"] = {
                     "count": len(physical_only_components),

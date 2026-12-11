@@ -497,6 +497,7 @@ def _generate_placement_review_staged(
         inventory.components,
         ground_bridges,
         positions={ref: (float(row["x"]), float(row["y"])) for ref, row in placements.items()},
+        pcb_constraints=constraints,
     )
     review_warnings = [domain_finding] if domain_finding else []
     context = build_placement_context(

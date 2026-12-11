@@ -2855,6 +2855,31 @@ def _route_candidates(
         return _result_error(f"Could not stage routing candidates: {exc}", attempts=attempt_rows)
 
 
+def _copper_keepout_preflight(source: Path, kicad_python_path: str | Path | None) -> dict[str, Any] | None:
+    """Refuse to route a board with a pad inside a copper keep-out.
+
+    The router cannot reach such a pad, so the finding names the part and pad
+    up front. A board file without keep-out areas is not inspected at all.
+    """
+    try:
+        if b"(keepout" not in source.read_bytes():
+            return None
+    except OSError as exc:
+        return _result_error(f"Could not read routing input: {exc}")
+    from .kicad_bridge import run_kicad
+    from .pcb_layout import copper_keepout_report
+
+    inspection = run_kicad("inspect", board=str(source), python_path=kicad_python_path)
+    if inspection.get("status") != "ok":
+        return _result_error(
+            f"Could not inspect the board's copper keep-out areas: {inspection.get('message', 'inspection failed')}"
+        )
+    report = copper_keepout_report(inspection)
+    if report is not None and report["status"] != "clear":
+        return _result_error(report["message"], code="pad-in-copper-keepout", copper_keepouts=report)
+    return None
+
+
 def autoroute_pcb(
     pcb_path: str | Path,
     output_path: str | None = None,
@@ -2999,6 +3024,9 @@ def autoroute_pcb(
         preflight = preflight_pcb(source)
         if not preflight["routable"]:
             return _result_error(f"Board failed routing preflight: {preflight['reason']}", preflight=preflight)
+        keepout_error = _copper_keepout_preflight(source, kicad_python_path)
+        if keepout_error is not None:
+            return {**keepout_error, "preflight": preflight}
         input_validation = {
             "valid": True,
             "path": str(source),

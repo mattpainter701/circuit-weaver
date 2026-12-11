@@ -48,7 +48,9 @@ _OVERRIDE_KINDS = {
 }
 _PCB_CONSTRAINT_KINDS = {
     "approved_substitution",
+    "copper_pour",
     "diff_pair",
+    "isolation",
     "keepout",
     "length_match",
     "net_class",
@@ -433,7 +435,7 @@ def external_pullup_nets(ir: "DesignIR | None") -> dict[str, dict[str, Any]]:
     return result
 
 
-def _normalize_pcb_constraint(item: dict[str, Any]) -> dict[str, Any]:
+def _normalize_pcb_constraint(item: dict[str, Any], index: int = 0) -> dict[str, Any]:
     if not isinstance(item, dict):
         raise TypeError("pcb_constraints entries must be objects")
     normalized = copy.deepcopy(item)
@@ -442,6 +444,35 @@ def _normalize_pcb_constraint(item: dict[str, Any]) -> dict[str, Any]:
         valid = ", ".join(sorted(_PCB_CONSTRAINT_KINDS))
         raise ValueError(f"Unknown PCB constraint kind '{normalized['kind']}'. Expected one of: {valid}")
     normalized["target"] = str(normalized.get("target", "")).strip()
+    if normalized["kind"] == "keepout":
+        from .pcb_keepouts import normalize_keepout
+
+        # A keep-out that excludes copper is written to the board; a malformed
+        # one must stop here, not be skipped later.
+        normalized = normalize_keepout(normalized, index)
+    elif normalized["kind"] == "isolation":
+        from .pcb_isolation import normalize_isolation
+
+        # Distances between isolated domains are authored; a record without
+        # them, or without a reason, is rejected instead of defaulted.
+        normalized = normalize_isolation(item, index)
+    elif normalized["kind"] == "copper_pour":
+        from .pcb_keepouts import normalize_copper_pour
+
+        normalized = normalize_copper_pour(normalized, index)
+    return normalized
+
+
+def _normalize_pcb_constraints(raw: Any) -> list[dict[str, Any]]:
+    normalized = [
+        _normalize_pcb_constraint(item, index) for index, item in enumerate(raw or []) if isinstance(item, dict)
+    ]
+    if any(item["kind"] in {"keepout", "copper_pour"} for item in normalized):
+        from .pcb_keepouts import copper_keepouts, copper_pours
+
+        # Areas are addressed by id on the board; two with one id are rejected here.
+        copper_keepouts(normalized)
+        copper_pours(normalized)
     return normalized
 
 
@@ -659,9 +690,7 @@ def normalize_design_spec(spec: dict[str, Any]) -> DesignIR:
         approved_overrides=[
             _normalize_override(item) for item in (spec.get("approved_overrides") or []) if isinstance(item, dict)
         ],
-        pcb_constraints=[
-            _normalize_pcb_constraint(item) for item in (spec.get("pcb_constraints") or []) if isinstance(item, dict)
-        ],
+        pcb_constraints=_normalize_pcb_constraints(spec.get("pcb_constraints")),
         operating_cases=operating_cases,
         external_pullups=_normalize_external_pullups(_outer_or_inner("external_pullups")),
         ground_bridges=_normalize_ground_bridges(_outer_or_inner("ground_bridges")),

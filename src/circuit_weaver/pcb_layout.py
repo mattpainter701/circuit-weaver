@@ -154,6 +154,7 @@ def _layout_review(placements: dict[str, dict], components: list[ComponentDef], 
         components, ground_bridges,
         positions={ref: (row.get("courtyard_center_x_mm", row["x"]), row.get("courtyard_center_y_mm", row["y"]))
                    for ref, row in placements.items()},
+        pcb_constraints=constraints,
     )
     if domain_finding:
         warnings.append(domain_finding["message"])
@@ -180,6 +181,41 @@ def _layout_review(placements: dict[str, dict], components: list[ComponentDef], 
             **({"ground_domains": domain_finding} if domain_finding else {}),
             "scope": "Placement intent and readability only; "
                      "part-specific electrical and mechanical review remains required."}
+
+
+def copper_keepout_report(after: dict[str, Any], before: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    """Summarize the keep-out areas on a board and the pads lying inside them.
+
+    ``None`` for a board without rule areas. A pad inside an area that
+    excludes tracks or pads is blocking: it cannot be routed to. When
+    ``before`` is given, the areas must be the ones the input board had.
+    """
+    areas = after.get("rule_areas") or []
+    expected = (before or {}).get("rule_areas") if before is not None else None
+    if not areas and not expected:
+        return None
+    conflicts = after.get("rule_area_pad_conflicts") or []
+    report: dict[str, Any] = {
+        "status": "clear", "count": len(areas),
+        "areas": [{key: row[key] for key in ("name", "layers", "excludes", "x_mm", "y_mm", "width_mm", "height_mm")}
+                  for row in areas],
+        "pads_inside": conflicts,
+    }
+    if expected is not None and expected != areas:
+        report["status"] = "changed"
+        report["message"] = "Copper keep-out areas changed or were lost while the board was processed"
+    elif conflicts:
+        shown = ", ".join(
+            f"{row['reference']} pad {row['pad']} in {row['area']} ({row['layer']})" for row in conflicts[:12]
+        )
+        more = len(conflicts) - 12
+        report["status"] = "blocked"
+        report["message"] = (
+            f"{len(conflicts)} pad(s) lie inside a copper keep-out and cannot be routed: {shown}"
+            + (f" and {more} more" if more > 0 else "")
+            + ". Move the part or the area."
+        )
+    return report
 
 
 def _hash(path: Path) -> str:
@@ -377,7 +413,8 @@ def _place_pcb_once(
             return inspection
         if not inspection["rectangular_outline"]:
             raise ValueError("Automatic placement currently requires a closed rectangular Edge.Cuts outline")
-        if inspection["track_count"] or inspection["zone_count"]:
+        # Authored keep-out areas are rule areas: zones to KiCad, but no copper.
+        if inspection["track_count"] or inspection["zone_count"] - inspection.get("rule_area_count", 0):
             raise ValueError("Automatic placement requires an unrouted board without copper zones")
         bounds = inspection["bounds"]
         reference_gap_floor = _native_reference_gap_floor(inspection["footprints"])
@@ -554,6 +591,14 @@ def _place_pcb_once(
                 return {**applied, "placement": result} if tidy_references else applied
             if tidy_references:
                 result["silkscreen"] = applied.get("silkscreen", {})
+            keepouts = copper_keepout_report(applied, inspection)
+            if keepouts is not None:
+                result["copper_keepouts"] = keepouts
+                if keepouts["status"] != "clear":
+                    # Found on the placed board, before any routing is attempted.
+                    failure = {"status": "error", "code": "pad-in-copper-keepout",
+                               "message": keepouts["message"], "copper_keepouts": keepouts}
+                    return {**failure, "placement": result} if tidy_references else failure
             _restore_settings(source, staged, snapshots)
             drc = run_drc(staged, evidence_ledger=EvidenceLedger(), project_context=source.parent)
             # An unrouted board necessarily has unconnected pads. All other
@@ -561,6 +606,14 @@ def _place_pcb_once(
             blockers = [f for f in drc.findings if f.severity == "blocker" and f.rule_id != "CW-DRC-002"]
             if drc.status != "ok" or blockers:
                 failure = {"status": "error", "message": "Placed board failed physical DRC", "drc": drc.to_dict()}
+                isolation = [f.message for f in blockers if "rule 'PCBC-ISOLATION-" in f.message]
+                if isolation:
+                    # Say that the authored isolation distance is what failed.
+                    failure["code"] = "isolation-distance-violated"
+                    failure["message"] = (
+                        f"Placed board breaks the design's authored isolation distance in {len(isolation)} "
+                        f"place(s), for example: {isolation[0]}. Move the parts apart or correct the record"
+                    )
                 return {**failure, "placement": result} if tidy_references else failure
             _publish(staged, destination, snapshots, overwrite)
         return {"status": "ok", "output_path": str(destination), "output_kind": "placed_kicad_board",
@@ -686,8 +739,12 @@ def place_pcb(
                     report_silk[key] = None
         if isinstance(report.get("drc"), dict):
             report["drc"].pop("board", None)
+        blocked = report.get("code") in {"pad-in-copper-keepout", "isolation-distance-violated"}
         return {"status": "error",
-                "message": ("No candidate passed physical DRC and native reference-label checks; "
+                **({"code": report["code"]} if blocked else {}),
+                **({"copper_keepouts": report["copper_keepouts"]} if "copper_keepouts" in report and blocked else {}),
+                "message": (str(report.get("message")) + "; output was not published" if blocked else
+                            "No candidate passed physical DRC and native reference-label checks; "
                             "output was not published"),
                 "placement_attempts": attempts, "best_candidate": report,
                 "iterations_per_attempt": iterations}
@@ -872,13 +929,22 @@ def import_routing_session(
                         staged = repaired
                         zone_refill = changed["zone_refill"]
             if not drc.passed:
-                return {"status": "error", "message": "Imported routing failed KiCad DRC; board was not published",
+                isolation = [f.message for f in drc.findings
+                             if f.severity == "blocker" and "rule 'PCBC-ISOLATION-" in f.message]
+                return {"status": "error",
+                        "message": (
+                            f"Routed board breaks the design's authored isolation distance in {len(isolation)} "
+                            f"place(s), for example: {isolation[0]}; board was not published"
+                            if isolation else "Imported routing failed KiCad DRC; board was not published"),
+                        **({"code": "isolation-distance-violated"} if isolation else {}),
                         "drc": drc.to_dict(), **({"plane_stitching": stitching} if stitching is not None else {})}
             if drc.board_sha256 != _hash(staged):
                 raise ValueError("Final import DRC does not match the saved board bytes")
+            keepouts = copper_keepout_report(imported)
             _publish(staged, destination, snapshots, overwrite)
         return {"status": "ok", "output_path": str(destination), "output_kind": "routed_kicad_board",
                 "drc": {**drc.to_dict(), "board": str(destination)},
+                **({"copper_keepouts": keepouts} if keepouts is not None else {}),
                 **({"zone_refill": zone_refill} if zone_refill is not None else {}),
                 **({"plane_stitching": stitching} if stitching is not None else {}),
                 **({"session_scope": "input_routing_session_before_native_plane_stitching",

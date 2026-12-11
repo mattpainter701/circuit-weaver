@@ -493,6 +493,25 @@ def _rectangular_outline_bounds_iu(edges, pcbnew):
     return (x0, y0, x1 - x0, y1 - y0) if x1 > x0 and y1 > y0 else None
 
 
+def _rule_area_module():
+    try:
+        import _native_rule_areas as module
+    except ImportError:  # package-level inspection tests; worker execution uses sibling import
+        from . import _native_rule_areas as module
+    return module
+
+
+def _rule_area_state(board, pcbnew):
+    """Describe keep-out areas and the pads lying in them; nothing for a board without any."""
+    module = _rule_area_module()
+    try:
+        if not any(module.is_rule_area(zone) for zone in board.Zones()):
+            return [], []
+    except (AttributeError, RuntimeError, TypeError):
+        return [], []
+    return module.describe(board, pcbnew), module.pad_conflicts(board, pcbnew)
+
+
 def _inspect(board, pcbnew, include_route_geometry=False):
     try:
         from _native_board_rules import native_edge_clearance_metadata
@@ -716,8 +735,12 @@ def _inspect(board, pcbnew, include_route_geometry=False):
     # them through rectangular_outline. Verified rectangles use the actual
     # cut boundary independent of line width and direction.
     bounds = outline_bounds or (box.GetX(), box.GetY(), box.GetWidth(), box.GetHeight())
+    rule_areas, rule_area_pad_conflicts = _rule_area_state(board, pcbnew)
     result = {"footprints": footprints,
             "track_count": len(list(board.GetTracks())), "zone_count": len(list(board.Zones())),
+            # Rule areas (keep-outs) are zones to KiCad but carry no copper.
+            "rule_area_count": len(rule_areas), "rule_areas": rule_areas,
+            "rule_area_pad_conflicts": rule_area_pad_conflicts,
             "copper_layer_count": len(board_copper_layers) if copper_stack_complete else None,
             "copper_layer_names": [row["name"] for row in board_copper_layers] if copper_stack_complete else None,
             "copper_layers": board_copper_layers if copper_stack_complete else None,
@@ -730,6 +753,8 @@ def _inspect(board, pcbnew, include_route_geometry=False):
         zone_nets = []
         zone_net_inventory_complete = True
         for zone in board.Zones():
+            if _zone_is_rule_area(zone):
+                continue
             try:
                 zone_net = zone.GetNetname()
                 if not isinstance(zone_net, str) or not zone_net:
@@ -742,7 +767,8 @@ def _inspect(board, pcbnew, include_route_geometry=False):
         result.update(
             zone_nets=zone_nets,
             zone_net_inventory_complete=(
-                zone_net_inventory_complete and len(zone_nets) == result["zone_count"]
+                zone_net_inventory_complete
+                and len(zone_nets) == result["zone_count"] - result["rule_area_count"]
             ),
         )
     return result
@@ -1532,6 +1558,11 @@ def execute(request):
     original_layout = None
     original_board_geometry = None
     zone_refill = None
+    preserved_zone_definitions = None
+    expected_rule_areas = None
+    added_rule_areas = None
+    copper_pours = None
+    pour_rule_areas = None
     if operation == "inspect":
         return {"status": "ok", **_inspect(board, pcbnew,
                                              include_route_geometry=bool(request.get("include_route_geometry")))}
@@ -1657,6 +1688,32 @@ def execute(request):
         ground_plane["tracks_preserved"] = True
         ground_plane["original_footprints_and_text_preserved"] = True
         ground_plane["original_board_geometry_preserved"] = True
+    elif operation == "add_copper_pours":
+        from _native_ground_plane import apply_regions as apply_copper_pours
+
+        plan = request.get("plan")
+        if not isinstance(plan, dict) or not isinstance(request.get("regions"), list):
+            raise ValueError("Copper-pour operation requires a validated plan and authored regions")
+        original_copper = _copper_state(board)
+        original_layout = _fixed_layout_state(board)
+        original_board_geometry = _ground_plane_source_geometry_state(board, pcbnew)
+        pour_rule_areas = _rule_area_module().describe(board, pcbnew)
+        copper_pours = apply_copper_pours(
+            board, pcbnew, regions=request["regions"],
+            options={key: plan[key] for key in (
+                "edge_clearance_mm", "clearance_mm", "min_thickness_mm", "thermal_gap_mm",
+                "thermal_spoke_width_mm",
+            )},
+            protected_connections=plan["protected_connections"],
+            pre_route=request.get("pre_route", False),
+        )
+        if not isinstance(copper_pours, dict) or copper_pours.get("status") != "ok":
+            raise ValueError("Native copper-pour operation did not return a successful report")
+        if (_identity(board) != identity or original_layout != _fixed_layout_state(board)
+                or original_board_geometry != _ground_plane_source_geometry_state(board, pcbnew)
+                or original_copper != _copper_state(board)
+                or pour_rule_areas != _rule_area_module().describe(board, pcbnew)):
+            raise ValueError("Copper-pour operation changed tracks, vias, footprints, keep-out areas or geometry")
     elif operation == "cleanup_plane_traces":
         from _native_plane_cleanup import apply as cleanup_covered_plane_traces
 
@@ -2067,8 +2124,10 @@ def execute(request):
         placements = request["placements"]
         if not placements or set(placements) - set(identity):
             raise ValueError("Placement references do not match the board")
-        if len(list(board.GetTracks())) or len(list(board.Zones())):
+        # Keep-out rule areas carry no copper and stay where they were authored.
+        if len(list(board.GetTracks())) or any(not _zone_is_rule_area(zone) for zone in board.Zones()):
             raise ValueError("Placement requires an unrouted board without copper zones")
+        preserved_zone_definitions = _zone_definition_state(board, pcbnew) if list(board.Zones()) else None
         # Validate every change before any board mutation or save.
         for ref, p in placements.items():
             if not all(isinstance(p.get(k), (int, float)) and math.isfinite(p[k]) for k in ("x", "y", "rotation")):
@@ -2116,6 +2175,20 @@ def execute(request):
             )
             if tidy_report["remaining_conflict_count"]:
                 label_repair = _bounded_reference_field_repair(board, pcbnew, tidy_report)
+    elif operation == "add_rule_areas":
+        rule_area_module = _rule_area_module()
+        edges = [d for d in board.GetDrawings() if d.GetLayer() == pcbnew.Edge_Cuts]
+        outline_bounds = _rectangular_outline_bounds_iu(edges, pcbnew)
+        if outline_bounds is None:
+            raise ValueError("Keep-out areas are positioned from a rectangular Edge.Cuts outline")
+        original_copper = _copper_state(board)
+        original_layout = _fixed_layout_state(board)
+        areas_before = rule_area_module.describe(board, pcbnew)
+        added_rule_areas = rule_area_module.add(board, pcbnew, request.get("areas"), outline_bounds[:2])
+        expected_rule_areas = rule_area_module.describe(board, pcbnew)
+        if (len(expected_rule_areas) != len(areas_before) + len(added_rule_areas)
+                or original_copper != _copper_state(board) or original_layout != _fixed_layout_state(board)):
+            raise ValueError("Adding keep-out areas changed copper, footprints or the area inventory unexpectedly")
     else:
         raise ValueError(f"Unknown KiCad operation: {operation}")
     if _identity(board) != identity:
@@ -2125,6 +2198,13 @@ def execute(request):
     reloaded = pcbnew.LoadBoard(request["output"])
     if reloaded is None or _identity(reloaded) != identity:
         raise ValueError("Saved board failed pad/net identity verification")
+    if preserved_zone_definitions is not None and (
+            _zone_definition_state(reloaded, pcbnew) != preserved_zone_definitions):
+        raise ValueError("Saved board changed or lost its keep-out areas")
+    if expected_rule_areas is not None and (
+            _rule_area_module().describe(reloaded, pcbnew) != expected_rule_areas
+            or original_copper != _copper_state(reloaded) or original_layout != _fixed_layout_state(reloaded)):
+        raise ValueError("Saved board does not contain exactly the authored keep-out areas")
     if zone_refill is not None:
         zone_refill = _verify_saved_imported_zones(reloaded, pcbnew, zone_refill)
     if generated_route_repair is not None:
@@ -2261,6 +2341,30 @@ def execute(request):
         generated_removed_items.clear()
     if zone_refill is not None:
         result["zone_refill"] = zone_refill
+    if added_rule_areas is not None:
+        result["added_rule_areas"] = added_rule_areas
+        result["saved_rule_areas_verified"] = True
+    if copper_pours is not None:
+        from _native_ground_plane import verify_regions as verify_copper_pours_after_reload
+
+        if (_copper_state(board) != _copper_state(reloaded) or original_copper != _copper_state(reloaded)
+                or original_layout != _fixed_layout_state(reloaded) or _identity(reloaded) != identity
+                or original_board_geometry != _ground_plane_source_geometry_state(reloaded, pcbnew)
+                or pour_rule_areas != _rule_area_module().describe(reloaded, pcbnew)):
+            raise ValueError("Saved copper-pour board changed tracks, vias, footprints, keep-out areas or geometry")
+        verification = verify_copper_pours_after_reload(
+            reloaded, pcbnew, copper_pours,
+            protected_connections=request["plan"]["protected_connections"],
+            pre_route=request.get("pre_route", False),
+        )
+        if not isinstance(verification, dict) or verification.get("status") != "ok":
+            raise ValueError("Saved copper-pour board failed fill geometry or connectivity verification")
+        copper_pours.update(verification)
+        copper_pours["tracks_preserved"] = True
+        copper_pours["original_footprints_and_text_preserved"] = True
+        copper_pours["original_board_geometry_preserved"] = True
+        copper_pours["keepout_areas_preserved"] = True
+        result["copper_pours"] = copper_pours
     if plane_stitching is not None:
         result["plane_stitching"] = plane_stitching
     if tidy_summary is not None:

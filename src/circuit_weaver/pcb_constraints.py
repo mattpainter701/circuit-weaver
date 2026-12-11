@@ -360,7 +360,9 @@ def _constraints_conflict(left: PcbConstraint, right: PcbConstraint) -> bool:
             and candidate < floor
             for field in fields
         )
-    if left.klass in {"length", "keepout"}:
+    if left.klass in {"length", "keepout", "isolation"}:
+        # One ground domain may be isolated from several others; a pair
+        # declared twice is rejected when the records are resolved.
         return False
     return True
 
@@ -383,10 +385,116 @@ def compile_pcb_constraints(
     si_constraints, unverified_requirements = _si_constraints(components, evidence)
     constraints.extend(si_constraints)
     constraints.extend(_named_net_constraints(components, evidence))
-    constraints.extend(_explicit_constraint(item, "user") for item in design_ir.pcb_constraints)
+    explicit = [item for item in design_ir.pcb_constraints if str(item.get("kind") or "").lower() != "isolation"]
+    constraints.extend(_explicit_constraint(item, "user") for item in explicit)
+    if len(explicit) != len(design_ir.pcb_constraints):
+        # Isolation is resolved against ground domains, one constraint per pair.
+        constraints.extend(compile_isolation_constraints(design_ir, components)[0].constraints)
     constraints.extend(_explicit_constraint(item, "manufacturer") for item in manufacturer_constraints)
     constraints.extend(_explicit_constraint(item, "user") for item in user_constraints)
     return _mark_conflicts(constraints, unverified_requirements)
+
+
+class PcbIsolationError(ValueError):
+    """Isolation records cannot be resolved against the design's ground domains."""
+
+
+def compile_isolation_constraints(
+    design_ir: DesignIR,
+    components: Sequence[ComponentDef],
+    *,
+    board_nets: Iterable[str] | None = None,
+    net_refs: Mapping[str, Iterable[str]] | None = None,
+) -> tuple[ConstraintCompilation, dict[str, Any]]:
+    """Compile ``kind: isolation`` records into one two-sided constraint per domain pair.
+
+    ``board_nets`` (and the references on each, ``net_refs``) bind the rules to
+    the nets that exist on a board; without them the design's own net names are
+    used. Raises :class:`PcbIsolationError` when a record names an unknown or
+    bridged domain, or a net belongs to both sides: such a design has no
+    isolation to enforce. Returns the compilation and a report of what each
+    constraint covers.
+    """
+    from .pcb_isolation import AUTHORED_DISTANCE_NOTE, assign_board_nets, isolation_plan
+
+    plan = isolation_plan(design_ir.pcb_constraints, components, design_ir.ground_bridges)
+    if plan["errors"]:
+        raise PcbIsolationError("; ".join(f"{row['code']}: {row['message']}" for row in plan["errors"]))
+    bound = (
+        assign_board_nets(plan, board_nets, net_refs)
+        if board_nets is not None
+        else {"nets": {d["id"]: list(d["nets"]) for d in plan["map"]["domains"]}, "inferred_from_parts": {},
+              "unassigned": list(plan["map"]["unassigned_nets"]), "design_nets_not_on_board": []}
+    )
+    constraints: list[PcbConstraint] = []
+    rows: list[dict[str, Any]] = []
+    for pair in plan["pairs"]:
+        first, second = pair["domains"]
+        constraint = _create(
+            klass="isolation",
+            target=f"net:{first}",
+            params={
+                "other_domain": second,
+                "nets": sorted(bound["nets"][first]),
+                "other_nets": sorted(bound["nets"][second]),
+                "clearance": {"value": pair["clearance_mm"], "unit": "mm"},
+                **({"creepage": {"value": pair["creepage_mm"], "unit": "mm"}} if "creepage_mm" in pair else {}),
+                "reason": pair["reason"],
+                "distance_source": "authored",
+            },
+            origin="user",
+            evidence_ids=pair["evidence_ids"],
+        )
+        constraints.append(constraint)
+        rows.append({
+            "id": constraint.id, "domains": [first, second], "clearance_mm": pair["clearance_mm"],
+            **({"creepage_mm": pair["creepage_mm"]} if "creepage_mm" in pair else {}),
+            "reason": pair["reason"], "distance_source": "authored",
+            "net_counts": {first: len(bound["nets"][first]), second: len(bound["nets"][second])},
+        })
+    report = {
+        "rules": sorted(rows, key=lambda row: row["id"]),
+        "domains": {domain: sorted(nets) for domain, nets in bound["nets"].items()},
+        "nets_assigned_from_their_parts": bound["inferred_from_parts"],
+        "nets_without_domain": bound["unassigned"],
+        "uncovered_domain_pairs": plan["uncovered_pairs"],
+        "warnings": plan["warnings"],
+        "note": AUTHORED_DISTANCE_NOTE,
+    }
+    return _mark_conflicts(constraints), report
+
+
+_UNQUOTABLE_NET_CHARACTERS = frozenset("'\"\\")
+
+
+def _net_condition(side: str, nets: Sequence[str]) -> str | None:
+    """Render ``side`` (A or B) is one of ``nets``; ``None`` when a name cannot be quoted."""
+    if any(not net or any(ch in _UNQUOTABLE_NET_CHARACTERS or not ch.isprintable() for ch in net) for net in nets):
+        return None
+    return "(" + " || ".join(f"{side}.NetName == '{net}'" for net in nets) + ")"
+
+
+def _render_isolation(item: PcbConstraint) -> tuple[list[str], str]:
+    """Return the rule lines for one isolation constraint, or the reason it cannot be written."""
+    nets, other = item.params.get("nets"), item.params.get("other_nets")
+    clearance = _param_number(item, "clearance")
+    if not isinstance(nets, list) or not isinstance(other, list) or not nets or not other:
+        return [], "isolation_domain_has_no_nets_on_the_board"
+    if clearance is None or clearance <= 0:
+        return [], "isolation_rule_requires_authored_clearance"
+    first, second = _net_condition("A", nets), _net_condition("B", other)
+    if first is None or second is None:
+        return [], "isolation_net_name_cannot_be_quoted_in_a_kicad_rule"
+    lines = [
+        f'(rule "{item.id}"',
+        f'  (condition "{first} && {second}")',
+        f"  (constraint clearance (min {clearance:g}mm))",
+    ]
+    creepage = _param_number(item, "creepage")
+    if creepage is not None:
+        lines.append(f"  (constraint creepage (min {creepage:g}mm))")
+    lines.append(")")
+    return lines, ""
 
 
 def _param_number(constraint: PcbConstraint, name: str) -> float | None:
@@ -403,7 +511,19 @@ def render_kicad_dru_report(compilation: ConstraintCompilation) -> dict[str, obj
     lines = ["(version 1)"]
     emitted_ids: list[str] = []
     unemitted: list[dict[str, str]] = []
+    isolation_emitted = False
     for item in constraints:
+        if item.klass == "isolation":
+            # Two-sided: copper of one domain against copper of the other.
+            # KiCad evaluates a pair in both orders, so one direction suffices.
+            isolation_lines, reason = _render_isolation(item)
+            if reason:
+                unemitted.append({"id": item.id, "klass": item.klass, "reason": reason})
+            else:
+                lines.extend(isolation_lines)
+                emitted_ids.append(item.id)
+                isolation_emitted = True
+            continue
         if ":" not in item.target:
             unemitted.append({"id": item.id, "klass": item.klass, "reason": "unsupported_target_format"})
             continue
@@ -451,6 +571,11 @@ def render_kicad_dru_report(compilation: ConstraintCompilation) -> dict[str, obj
     lines.append("# circuit-weaver-constraints-note requested intent only; not every item is enforced")
     lines.append(f"# circuit-weaver-rendered-constraints {json.dumps(emitted_ids)}")
     lines.append(f"# circuit-weaver-unrendered-constraints {json.dumps(unemitted_ids)}")
+    if isolation_emitted:
+        lines.append(
+            "# circuit-weaver-isolation-rules distances are authored in the design spec; "
+            "no default is supplied and no standard compliance is claimed"
+        )
     return {
         "status": "complete" if not unemitted else "partial",
         "requested_ids": [item.id for item in constraints],
