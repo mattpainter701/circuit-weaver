@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import platform
 import re
@@ -466,8 +467,14 @@ class KiCadFootprintLibrary:
         if cached is not None:
             return cached
         courtyard_points: list[tuple[float, float]] = []
-        for block in _iter_blocks(text, ("fp_line", "fp_rect", "fp_arc", "fp_poly")):
+        for block in _iter_blocks(text, ("fp_line", "fp_rect", "fp_arc", "fp_poly", "fp_circle")):
             if "F.CrtYd" not in block and "B.CrtYd" not in block:
+                continue
+            if block.startswith("(fp_circle"):
+                # A circle is (center x y) (end x y) with `end` on the circumference; its
+                # extent is the bounding square, not the two points. Radial capacitors and
+                # other round parts have a circular courtyard only.
+                courtyard_points.extend(_circle_bounds(block))
                 continue
             courtyard_points.extend(_coordinate_pairs(block))
         if courtyard_points:
@@ -578,6 +585,17 @@ def _coordinate_pairs(block: str) -> list[tuple[float, float]]:
             block,
         )
     ]
+
+
+def _circle_bounds(block: str) -> list[tuple[float, float]]:
+    """Corners of the square that bounds an ``fp_circle``; empty if it is malformed."""
+    center = re.search(r"\(center\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)", block)
+    end = re.search(r"\(end\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)", block)
+    if not center or not end:
+        return []
+    cx, cy = float(center.group(1)), float(center.group(2))
+    radius = math.hypot(float(end.group(1)) - cx, float(end.group(2)) - cy)
+    return [(cx - radius, cy - radius), (cx + radius, cy + radius)]
 
 
 def _bounds(points: list[tuple[float, float]]) -> tuple[float, float]:
