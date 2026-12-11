@@ -89,6 +89,18 @@ def test_canonicalizer_rejects_unknown_or_malformed_image_records(bad_image):
         canonicalize_native_dsn(_dsn(bad_image=bad_image))
 
 
+@pytest.mark.parametrize("kind", ["keepout", "wire_keepout", "via_keepout"])
+def test_canonicalizer_keeps_footprint_keepouts_of_every_kind_kicad_writes(kind):
+    # A footprint with its own rule area (for example a connector cage that excludes
+    # tracks) exports it inside its image. wire_keepout and via_keepout were refused,
+    # so routing such a board failed before the router started.
+    keepout = f'({kind} "" (polygon F.Cu 0 2 2 4 2 4 4 2 4))'
+    text = _dsn(bad_image=f"(pin 1 0 0 0) {keepout}")
+    canonical, info = canonicalize_native_dsn(text)
+    assert keepout in canonical
+    assert info["idempotent"] is True
+
+
 @pytest.mark.parametrize(
     "bad_geometry",
     [
