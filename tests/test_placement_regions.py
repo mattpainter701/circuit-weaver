@@ -241,6 +241,40 @@ def test_every_confined_part_is_placed_inside_its_region(seed):
     assert result["search"]["scoring"] == {"backend": "python"}
 
 
+def test_field_connectors_are_pulled_to_the_board_edge_their_region_reaches():
+    result = _place(_two_domain(), [BOARD, MAIN, ISO, BARRIER_PART], iterations=800)
+    edges = {row["ref"]: row for row in result["placement_regions"]["connector_edges"]}
+    assert edges["J1"]["edges"] == ["left", "top", "bottom"] and edges["J1"]["status"] == "preferred"
+    assert edges["J2"]["edges"] == ["right", "top", "bottom"]
+    boxes = _boxes(result)
+    margin = PlacementConfig().edge_clearance_mm
+    for ref, edge_names in (("J1", ("left", "top", "bottom")), ("J2", ("right", "top", "bottom"))):
+        box = boxes[ref]
+        distances = {"left": box[0] - margin, "right": 60 - margin - box[2], "top": box[1] - margin,
+                     "bottom": 36 - margin - box[3]}
+        assert min(distances[name] for name in edge_names) <= 0.5, (ref, box)
+
+
+def test_authored_edge_and_fixed_connectors_keep_their_constraints():
+    edge = {"kind": "placement", "target": "J2", "edge": "top", "rotation": 0, "max_distance_mm": 0.5}
+    fixed = {"kind": "placement", "target": "J1", "x": 8, "y": 20}
+    result = _place(_two_domain(), [BOARD, MAIN, ISO, BARRIER_PART, edge, fixed])
+    edges = {row["ref"]: row for row in result["placement_regions"]["connector_edges"]}
+    assert edges["J1"]["status"] == edges["J2"]["status"] == "authored_constraint"
+    assert (result["placements"]["J1"]["x"], result["placements"]["J1"]["y"]) == (8.0, 20.0)
+    assert _boxes(result)["J2"][1] <= PlacementConfig().edge_clearance_mm + 0.5 + 1e-6
+    assert result["constraint_evaluation"]["violations"] == []
+
+
+def test_a_region_that_touches_no_board_edge_gives_its_connector_no_edge_preference():
+    inner = {**ISO, "x_mm": 34, "y_mm": 4, "width_mm": 22, "height_mm": 28}
+    result = _place(_two_domain(), [BOARD, MAIN, inner, BARRIER_PART])
+    row = next(r for r in result["placement_regions"]["connector_edges"] if r["ref"] == "J2")
+    assert row["status"] == "region_touches_no_edge" and row["edges"] == []
+    assert "touches no board edge" in row["message"]
+    assert _inside(_boxes(result)["J2"], inner)
+
+
 def test_a_region_too_small_for_its_parts_is_a_blocking_finding():
     tiny = {**ISO, "width_mm": 8, "height_mm": 8}
     result = _place(_two_domain(), [BOARD, MAIN, tiny, BARRIER_PART])

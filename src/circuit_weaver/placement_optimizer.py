@@ -709,6 +709,7 @@ def _apply_placement_regions(
     as ready.
     """
     from .placement_regions import (
+        is_connector_part,
         placement_regions,
         region_bounds,
         region_outside_board,
@@ -777,6 +778,24 @@ def _apply_placement_regions(
                      "courtyard_area_needed_mm2": round(needed, 2), "area_mm2": round(area, 2)})
     plan.regions = rows
     plan.region_of = dict(membership["assignment"])
+    region_by_id = {row["id"]: row for row in rows}
+    connector_edges: list[dict[str, Any]] = []
+    for comp in components:
+        ref = str(comp.source_ref or "")
+        region_id = plan.region_of.get(ref)
+        if not region_id or not is_connector_part(ref, comp.category):
+            continue
+        if ref in plan.fixed or ref in plan.edges:
+            connector_edges.append({"ref": ref, "region": region_id, "edges": [], "status": "authored_constraint"})
+            continue
+        edges = list(region_by_id[region_id]["touched_edges"])
+        if edges:
+            plan.region_edges[ref] = edges
+            connector_edges.append({"ref": ref, "region": region_id, "edges": edges, "status": "preferred"})
+        else:
+            connector_edges.append({"ref": ref, "region": region_id, "edges": [], "status": "region_touches_no_edge",
+                                    "message": f"Placement region '{region_id}' touches no board edge; {ref} gets "
+                                               "no edge preference."})
     for warning in membership["warnings"]:
         plan.warnings.append(warning["message"])
     for row in rows:
@@ -791,6 +810,7 @@ def _apply_placement_regions(
         "spanning_parts": membership["spanning"],
         "uncovered_domains": membership["uncovered_domains"],
         "domains": membership["domains"],
+        "connector_edges": connector_edges,
         "warnings": membership["warnings"],
         "blockers": plan.region_blockers,
     }
@@ -1146,6 +1166,9 @@ def _family_grid_seed_positions(
     return result
 
 
+_EDGE_ORDER = ("left", "right", "top", "bottom")
+
+
 def _region_seed_config(region: dict[str, Any], config: PlacementConfig) -> PlacementConfig:
     """A seeding canvas the size of one region; its origin is the region's top-left corner."""
     left, top, right, bottom = region["bounds"]
@@ -1306,6 +1329,20 @@ def _init_placements(
             box_left, box_top, box_right, box_bottom = _region_box(
                 ComponentPlacement(ref=comp.source_ref, x=x, y=y, region_bounds=tuple(region["bounds"])), config
             )
+            preferred_edges = constraint_plan.region_edges.get(comp.source_ref) if constraint_plan else None
+            if preferred_edges and not edge_constraint:
+                # Seed a field connector on the board edge its region reaches.
+                distances = {"left": x - box_left, "right": box_right - x, "top": y - box_top,
+                             "bottom": box_bottom - y}
+                nearest = min(preferred_edges, key=lambda name: (distances[name], _EDGE_ORDER.index(name)))
+                if nearest == "left":
+                    x = box_left + effective_w / 2
+                elif nearest == "right":
+                    x = box_right - effective_w / 2
+                elif nearest == "top":
+                    y = box_top + effective_h / 2
+                else:
+                    y = box_bottom - effective_h / 2
             x = max(box_left + effective_w / 2, min(x, box_right - effective_w / 2))
             y = max(box_top + effective_h / 2, min(y, box_bottom - effective_h / 2))
         if fixed:
@@ -2703,6 +2740,12 @@ def _cost_regions(
         excess = _region_excess(placement)
         if excess > 0:
             total += (excess * excess + excess) * 2_000.0
+    for ref, edges in constraint_plan.region_edges.items():
+        placement = by_ref.get(ref)
+        if placement is None:
+            continue
+        distance = min(max(0.0, _distance_to_edge(placement, edge, config)) for edge in edges)
+        total += distance * distance * 2_000.0
     return total
 
 
