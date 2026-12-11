@@ -2880,7 +2880,10 @@ def _inside_board(
     constraint_plan: _ConstraintPlan | None = None,
 ) -> bool:
     width, height = _effective_dimensions(placement)
-    margin = config.edge_clearance_mm
+    # The edge clearance keeps movable parts off the board edge. A part fixed by the author
+    # (an edge connector whose face must be flush with the edge) only has to lie on the
+    # board; KiCad's copper-to-edge rule still checks its pads.
+    margin = 0.0 if placement.constraint_locked else config.edge_clearance_mm
     inside = (
         placement.x - width / 2 >= margin
         and placement.x + width / 2 <= config.board_width_mm - margin

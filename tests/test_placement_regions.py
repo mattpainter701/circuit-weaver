@@ -601,3 +601,16 @@ def test_legalization_order_without_regions_is_unchanged():
     config = PlacementConfig(board_width_mm=40.0, board_height_mm=40.0)
     legalized, _ = optimizer._legalize_overlaps(state, config, optimizer._ConstraintPlan())
     assert [p.ref for p in legalized] == ["C1", "C2", "C3", "U1"]
+
+
+def test_a_fixed_part_needs_only_to_lie_on_the_board_not_inside_the_edge_clearance():
+    # An edge connector fixed by the author with its face flush with the board edge used to be
+    # reported "outside the board" because of the movable-part edge clearance. That forced the
+    # clearance to 0 for every part, which let passives put pads 0.3 mm from the edge.
+    config = PlacementConfig(board_width_mm=40.0, board_height_mm=30.0, edge_clearance_mm=1.0)
+    flush = optimizer.ComponentPlacement(ref="J1", x=10.0, y=2.0, width=8.0, height=4.0)
+    assert not optimizer._inside_board(flush, config)
+    flush.constraint_locked = True
+    assert optimizer._inside_board(flush, config)
+    off_board = optimizer.ComponentPlacement(ref="J2", x=10.0, y=1.5, width=8.0, height=4.0, constraint_locked=True)
+    assert not optimizer._inside_board(off_board, config)
