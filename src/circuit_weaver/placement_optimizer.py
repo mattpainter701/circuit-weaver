@@ -2909,6 +2909,16 @@ def _legalize_overlaps(
     step = max(0.5, min(config.min_component_gap_mm, 1.0))
     max_ring = int(math.ceil(max(config.board_width_mm, config.board_height_mm) / step))
 
+    regions_present = bool(constraint_plan and constraint_plan.regions)
+
+    def _footprint_area(placement: ComponentPlacement) -> float:
+        width, height = _effective_dimensions(placement)
+        return width * height
+
+    # Inside a region the free space is bounded, so place the largest parts first:
+    # in reference order the many small parts without an owner (C..., R...) claim the
+    # region before the ICs (U...) and leave no hole large enough for them.
+    # Region-free designs keep the original order and therefore their placements.
     ordered = [
         placement
         for _index, placement in sorted(
@@ -2916,6 +2926,7 @@ def _legalize_overlaps(
             key=lambda item: (
                 not item[1].constraint_locked,
                 bool(item[1].parent_ref),
+                -_footprint_area(item[1]) if regions_present else 0.0,
                 item[0],
             ),
         )

@@ -570,3 +570,34 @@ def test_native_place_reports_a_region_that_cannot_be_honoured(monkeypatch, tmp_
     assert "Placement region 'iso' is too small" in result["message"]
     # No bridges declared: the keyword is left out, so older optimizer doubles keep working.
     assert calls["ground_bridges"] is None
+
+
+def test_legalization_inside_a_region_places_the_largest_parts_first():
+    # In reference order every small part without an owner (C1..C40) was legalized before
+    # the large IC (U1); scattered over the region they left no hole for it, and it stayed
+    # overlapping although the region was less than half full.
+    region = (0.0, 0.0, 30.0, 30.0)
+    plan = optimizer._ConstraintPlan(regions=[{"id": "r"}])
+    state = [optimizer.ComponentPlacement(ref=f"C{i}", x=4.0 + (i % 6) * 4.4, y=4.0 + (i // 6) * 3.6,
+                                          width=1.6, height=0.9, region_bounds=region)
+             for i in range(1, 41)]
+    state.append(optimizer.ComponentPlacement(ref="U1", x=15.0, y=15.0, width=14.0, height=14.0,
+                                              region_bounds=region))
+    config = PlacementConfig(board_width_mm=30.0, board_height_mm=30.0, edge_clearance_mm=0.0,
+                             min_component_gap_mm=0.2)
+
+    legalized, _moved = optimizer._legalize_overlaps(state, config, plan)
+
+    overlaps = [(a.ref, b.ref) for i, a in enumerate(legalized) for b in legalized[i + 1:]
+                if optimizer._overlap_area(a, b, config.min_component_gap_mm) > 0]
+    assert overlaps == []
+    assert all(optimizer._region_excess(p) == 0 for p in legalized)
+
+
+def test_legalization_order_without_regions_is_unchanged():
+    # Region-free designs keep reference order, so their placements do not move.
+    state = [optimizer.ComponentPlacement(ref=f"C{i}", x=5.0, y=5.0, width=1.6, height=0.9) for i in range(1, 4)]
+    state.append(optimizer.ComponentPlacement(ref="U1", x=5.0, y=5.0, width=6.0, height=6.0))
+    config = PlacementConfig(board_width_mm=40.0, board_height_mm=40.0)
+    legalized, _ = optimizer._legalize_overlaps(state, config, optimizer._ConstraintPlan())
+    assert [p.ref for p in legalized] == ["C1", "C2", "C3", "U1"]
