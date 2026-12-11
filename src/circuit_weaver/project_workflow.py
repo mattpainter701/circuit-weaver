@@ -506,7 +506,7 @@ def _normalize_options(options: dict[str, Any] | None) -> dict[str, Any]:
         if (isinstance(value, bool) or not isinstance(value, (int, float))
                 or not math.isfinite(value) or not 0 < value <= 1800):
             raise WorkflowError("invalid_options", "route_recovery_timeout must be between 0 and 1800 seconds")
-    for key in ("clearance_mm", "minimum_drill_mm"):
+    for key in ("clearance_mm", "minimum_drill_mm", "track_width_mm", "via_diameter_mm", "via_drill_mm"):
         if key not in normalized:
             continue
         value = normalized[key]
@@ -900,6 +900,9 @@ def _execute_stage(
                 str(height),
                 *(["--clearance", str(options["clearance_mm"])] if "clearance_mm" in options else []),
                 *(["--minimum-drill", str(options["minimum_drill_mm"])] if "minimum_drill_mm" in options else []),
+                *(["--track-width", str(options["track_width_mm"])] if "track_width_mm" in options else []),
+                *(["--via-diameter", str(options["via_diameter_mm"])] if "via_diameter_mm" in options else []),
+                *(["--via-drill", str(options["via_drill_mm"])] if "via_drill_mm" in options else []),
                 # The design's authored board rules (copper keep-outs) are
                 # written where the board's geometry is established.
                 *(["--design", str(_spec_path(root))] if _project_has_spec(root) else []),

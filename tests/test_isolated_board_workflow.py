@@ -310,3 +310,36 @@ def test_design_without_the_new_records_gets_the_board_it_always_got(tmp_path, n
     assert "copper_keepouts" not in json.dumps(_stage(root, "build")) + json.dumps(_stage(root, "route"))
     assert "isolation_rules" not in json.dumps(_stage(root, "build"))
     assert '(zone' not in (root / "routed.kicad_pcb").read_text(encoding="utf-8")
+
+
+@pytest.mark.skip_category("optional-tool")
+def test_build_sets_the_requested_default_track_width_and_via_size(tmp_path, native_tools):
+    # A board with 0.4 mm pitch parts needs narrower tracks and smaller vias than the 0.2 mm /
+    # 0.6 mm defaults to escape the pins; the workflow could set only the clearance.
+    root = _project(tmp_path / "netclass")
+    assert _run(root, ["validate", "generate"])["ok"] is True
+    options = {"clearance_mm": 0.127, "track_width_mm": 0.15, "via_diameter_mm": 0.45, "via_drill_mm": 0.25}
+    result = workflow.run_workflow(root, stages=["build"], options=options)
+    assert result["ok"] is True, _stage_error(root)
+    board = workflow._latest_board(root, "place")
+    project = json.loads(board.with_suffix(".kicad_pro").read_text(encoding="utf-8"))
+    default = next(c for c in project["net_settings"]["classes"] if c["name"] == "Default")
+    assert (default["clearance"], default["track_width"], default["via_diameter"], default["via_drill"]) == (
+        0.127, 0.15, 0.45, 0.25)
+
+
+@pytest.mark.parametrize("options", [{"track_width_mm": 0}, {"via_diameter_mm": -1}, {"via_drill_mm": True},
+                                     {"track_width_mm": float("nan")}])
+def test_netclass_options_must_be_finite_positive(options):
+    with pytest.raises(workflow.WorkflowError) as exc:
+        workflow._normalize_options(options)
+    assert exc.value.code == "invalid_options"
+
+
+def test_via_drill_must_be_smaller_than_the_via(tmp_path):
+    from circuit_weaver.schematic_pcb import schematic_to_pcb
+
+    schematic = tmp_path / "board.kicad_sch"
+    schematic.write_text("(kicad_sch)", encoding="utf-8")
+    result = schematic_to_pcb(schematic, tmp_path / "out.kicad_pcb", via_diameter_mm=0.4, via_drill_mm=0.4)
+    assert result["status"] == "error" and "via_drill_mm" in result["message"]
