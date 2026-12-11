@@ -12,9 +12,11 @@ joined by isolator-type parts wired to two grounds. No real product is modelled.
 
 from __future__ import annotations
 
+import copy
 import json
 import sys
 import types
+from pathlib import Path
 
 import pytest
 
@@ -22,6 +24,8 @@ from circuit_weaver import placement_optimizer as optimizer
 from circuit_weaver.component_db import ComponentDef, PinDef
 from circuit_weaver.design_ir import _normalize_pcb_constraints
 from circuit_weaver.placement_optimizer import PlacementConfig, optimize_placement
+from circuit_weaver.placement_pipeline import PLACEMENT_RESULT_FILENAME, generate_placement_review
+from circuit_weaver.placement_readiness import ground_domain_placement_finding
 from circuit_weaver.placement_regions import design_region_review, resolve_region_membership
 from circuit_weaver.placement_scoring import select_scorer
 
@@ -176,6 +180,59 @@ def test_validation_rejects_what_cannot_be_enforced():
                                          parts)
     assert _codes(fixed_outside) == ["placement-region-fixed-part-outside"]
     assert design_region_review([BOARD], parts) is None
+
+
+def _pin(number: int, name: str, etype: str, side: str) -> dict:
+    return {"number": str(number), "name": name, "electrical_type": etype, "side": side}
+
+
+CATALOG = [
+    {"mpn": "CWTEST_REGION_ISOLATOR_8", "ref_prefix": "U", "value": "Isolator", "category": "interface",
+     "footprint": SOIC,
+     "pins": [_pin(1, "VDD1", "power_in", "L"), _pin(2, "OUT", "output", "L"), _pin(3, "NC1", "no_connect", "L"),
+              _pin(4, "GND1", "power_in", "L"), _pin(5, "GND2", "power_in", "R"), _pin(6, "NC2", "no_connect", "R"),
+              _pin(7, "IN", "input", "R"), _pin(8, "VDD2", "power_in", "R")]},
+    {"mpn": "CWTEST_REGION_HEADER_4", "ref_prefix": "J", "value": "Header", "category": "connector",
+     "footprint": HEADER, "pins": [_pin(i, f"P{i}", "passive", "L") for i in range(1, 5)]},
+]
+
+
+def _validate_spec(tmp_path: Path, constraints: list[dict]) -> dict:
+    from circuit_weaver.dispatcher import _load_spec_file, spec_to_yaml_text, validate_design
+
+    (tmp_path / "parts").mkdir()
+    (tmp_path / "parts" / "components.json").write_text(json.dumps(CATALOG), encoding="utf-8")
+    spec = {
+        "project": "CW_Test_Placement_Regions", "auto_repair": False, "decoupling": False,
+        "components_db": "parts/components.json",
+        "interface": [{"ic": "CWTEST_REGION_ISOLATOR_8", "ref": "U1", "pin_nets_extra": {"7": "RX_ISO", "2": "RX"},
+                       "power_pins_extra": {"1": "VDD", "4": "GND", "8": "VDD_ISO", "5": "GND_ISO"},
+                       "no_connects": ["3", "6"]}],
+        "connectors": [
+            {"ic": "CWTEST_REGION_HEADER_4", "ref": "J1", "pin_nets_extra": {"1": "RX", "2": "VDD", "3": "GND",
+                                                                            "4": "GND"}},
+            {"ic": "CWTEST_REGION_HEADER_4", "ref": "J2", "pin_nets_extra": {"1": "RX_ISO", "2": "VDD_ISO",
+                                                                            "3": "GND_ISO", "4": "GND_ISO"}},
+        ],
+        "pcb_constraints": constraints,
+    }
+    (tmp_path / "design.yaml").write_text(spec_to_yaml_text(spec), encoding="utf-8")
+    return validate_design(_load_spec_file(tmp_path / "design.yaml"), check_determinism=False, use_kicad=False,
+                           check_native_export=False).to_dict()
+
+
+def test_validate_design_reports_region_errors_as_placement_blockers(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    board = {"kind": "placement", "target": "board", "board_width_mm": 40, "board_height_mm": 30}
+    region = {"kind": "placement_region", "id": "iso", "x_mm": 22, "y_mm": 0, "width_mm": 18, "height_mm": 30,
+              "domain": "GND_FIELD", "reason": "Isolated receiver"}
+    report = _validate_spec(tmp_path, [board, region])
+    rows = [m for m in report["categories"]["placement_readiness"] if m["code"].startswith("placement-region-")]
+    assert [(m["code"], m["level"]) for m in rows] == [
+        ("placement-region-unknown-domain", "error"),
+        ("placement-region-spanning-part-not-fixed", "warning"),
+    ]
+    assert report["valid"] is False
 
 
 def test_unassigned_parts_follow_their_owner_or_their_strongest_connection():
@@ -437,3 +494,78 @@ def test_ground_bridges_change_nothing_without_regions():
 # --------------------------------------------------------------------------
 
 
+def test_the_domain_warning_is_dropped_only_when_regions_cover_and_hold_every_domain():
+    parts = _two_domain()
+    result = _place(parts, [BOARD, MAIN, ISO, BARRIER_PART])
+    positions = {ref: (row["x"], row["y"]) for ref, row in result["placements"].items()}
+    assert ground_domain_placement_finding(parts, positions=positions, pcb_constraints=[BOARD, MAIN, ISO],
+                                           placement_regions=result["placement_regions"]) is None
+
+    partial = _place(parts, [BOARD, MAIN, BARRIER_PART])
+    finding = ground_domain_placement_finding(parts, positions=positions, pcb_constraints=[BOARD, MAIN],
+                                              placement_regions=partial["placement_regions"])
+    assert finding["placement_regions"]["uncovered_domains"] == ["GND_ISO"]
+    assert "no placement region covers domain(s) GND_ISO" in finding["message"]
+
+    broken = copy.deepcopy(result["placement_regions"])
+    broken["parts_outside_region"] = [{"ref": "R2", "region": "iso", "excess_mm": 0.4}]
+    broken["status"] = "blocked"
+    finding = ground_domain_placement_finding(parts, positions=positions, placement_regions=broken)
+    assert "1 part(s) lie outside their region" in finding["message"]
+
+    # Validation has no placement to measure: the warning stays and says what regions declare.
+    declared = ground_domain_placement_finding(parts, pcb_constraints=_normalize_pcb_constraints([BOARD, MAIN, ISO]))
+    assert declared["level"] == "warning"
+    assert "Placement regions cover every domain" in declared["message"]
+    assert declared["placement_regions"]["source"] == "declared"
+
+
+def test_review_artifacts_list_regions_members_and_measurements(tmp_path):
+    constraints = _normalize_pcb_constraints([BOARD, MAIN, ISO, BARRIER_PART])
+    review = generate_placement_review(
+        _two_domain(), tmp_path / "review", config=PlacementConfig(iterations=400, seed=2),
+        constraints=constraints, include_auto_bypass=False,
+    )
+    placed = json.loads((tmp_path / "review" / PLACEMENT_RESULT_FILENAME).read_text(encoding="utf-8"))
+    regions = placed["optimizer"]["placement_regions"]
+    assert [row["id"] for row in regions["regions"]] == ["main", "iso"]
+    assert regions["status"] == "satisfied"
+    assert set(regions["measured"]) >= {"overlapping_domain_pairs", "min_inter_domain_courtyard_distance_mm"}
+    assert regions["inferred_memberships"] == []
+    assert "review_warnings" not in placed, "every domain is covered and held"
+    assert review["status"] == "review_required"
+
+    blocked = generate_placement_review(
+        _two_domain(), tmp_path / "blocked", config=PlacementConfig(iterations=50, seed=2),
+        constraints=_normalize_pcb_constraints([BOARD, MAIN, {**ISO, "width_mm": 6, "height_mm": 6},
+                                                BARRIER_PART]),
+        include_auto_bypass=False,
+    )
+    assert blocked["status"] == "blocked"
+    assert [w["code"] for w in blocked["review_warnings"]] == ["ground-domains-not-separated"]
+
+
+def test_native_place_reports_a_region_that_cannot_be_honoured(monkeypatch, tmp_path):
+    from circuit_weaver import pcb_layout
+
+    calls = {}
+
+    def fake_optimize(components, **kwargs):
+        calls["ground_bridges"] = kwargs.get("ground_bridges")
+        return {"board_width_mm": 36, "board_height_mm": 30, "placements": {},
+                "quality": {"review_required": True},
+                "placement_regions": {"status": "blocked", "parts_outside_region": [],
+                                      "blockers": [{"code": "placement-region-capacity", "subject": "iso",
+                                                    "message": "Placement region 'iso' is too small"}]}}
+
+    source = tmp_path / "input.kicad_pcb"
+    source.write_bytes(b"source board")
+    monkeypatch.setattr(pcb_layout, "preflight_pcb", lambda _path: {"routable": True})
+    monkeypatch.setattr(pcb_layout, "run_kicad", lambda operation, **_kwargs: {
+        "status": "ok", "rectangular_outline": True, "track_count": 0, "zone_count": 0,
+        "bounds": {"x": 0, "y": 0, "width": 36, "height": 30}, "footprints": []})
+    monkeypatch.setattr(pcb_layout, "optimize_placement", fake_optimize)
+    result = pcb_layout.place_pcb(source, tmp_path / "placed.kicad_pcb", iterations=10)
+    assert result["status"] == "error" and result["code"] == "placement-region-blocked"
+    assert "Placement region 'iso' is too small" in result["message"]
+    assert calls["ground_bridges"] == []

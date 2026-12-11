@@ -965,6 +965,58 @@ def _validate_copper_pours(compiled: CompiledDesign) -> list[ValidationMessage]:
     return messages
 
 
+def _placement_region_review(compiled: CompiledDesign) -> dict[str, Any] | None:
+    """Resolve ``kind: placement_region`` records against the placement inventory; ``None`` without them."""
+    from .placement_regions import design_region_review, is_region_record
+
+    constraints = list(getattr(compiled.ir, "pcb_constraints", None) or [])
+    if not any(is_region_record(item) for item in constraints):
+        return None
+    from .placement_pipeline import build_placement_inventory
+
+    inventory = build_placement_inventory(compiled.components)
+    return design_region_review(constraints, inventory.components, getattr(compiled.ir, "ground_bridges", None))
+
+
+def _validate_placement_regions(compiled: CompiledDesign) -> list[ValidationMessage]:
+    """Check placement regions: known domains and parts, on the board, one region per part.
+
+    Errors block placement readiness; a part that spans domains and is not
+    fixed is a warning; every inferred membership is reported.
+    """
+    review = _placement_region_review(compiled)
+    if review is None:
+        return []
+    messages = [
+        ValidationMessage(
+            category="placement_readiness", code=row["code"], level="error", subject=row["subject"],
+            message=row["message"],
+            suggestion=(
+                "Correct the placement_region record or the parts it names; the region is not enforced as written."
+            ),
+        )
+        for row in review["errors"]
+    ]
+    messages.extend(
+        ValidationMessage(
+            category="placement_readiness", code=row["code"], level="warning", subject=row["subject"],
+            message=row["message"],
+            suggestion="Fix the part with kind: placement (x_mm, y_mm, rotation) so it straddles the barrier.",
+        )
+        for row in review["warnings"]
+    )
+    for row in review["inferred"]:
+        how = (f"its support owner {row['owner']}" if row["via"] == "support_owner"
+               else f"shared net(s) {', '.join(row['shared_nets'])}")
+        messages.append(ValidationMessage(
+            category="placement_readiness", code="placement-region-membership-inferred", level="info",
+            subject=row["ref"],
+            message=f"{row['ref']} has no ground evidence; it is confined to region '{row['region']}' through {how}",
+            suggestion="List the part under members of the intended region to make the choice explicit.",
+        ))
+    return messages
+
+
 def _validate_isolation(compiled: CompiledDesign) -> list[ValidationMessage]:
     """Check ``kind: isolation`` records against the design's ground domains.
 
@@ -2213,6 +2265,7 @@ def validate_design(
                 suggestion=issue.suggestion,
             )
         )
+    categories["placement_readiness"].extend(_validate_placement_regions(compiled))
 
     def _has_errors(msgs: list[ValidationMessage]) -> bool:
         return any(m.level == "error" for m in msgs)
@@ -3209,6 +3262,10 @@ def _generate_artifacts_in_place(
         "auto_repaired": repair_actions,
         "summary": pr_summary,
     }
+    region_review = _placement_region_review(compiled)
+    if region_review is not None:
+        # Regions, their members and every inferred membership; placement measures them.
+        placement_ready_payload["placement_regions"] = region_review["summary"]
     placement_ready_path.write_text(json.dumps(placement_ready_payload, indent=2), encoding="utf-8", newline="")
 
     project_name = _validate_project_name(compiled.metadata.get("project", "project"))
@@ -6517,6 +6574,7 @@ def _main_dispatch(args, log_workflow_step):  # noqa: C901  # large CLI dispatch
                 config=cfg,
                 specs_dir=args.specs_dir,
                 constraints=list(compiled.ir.pcb_constraints),
+                ground_bridges=list(getattr(compiled.ir, "ground_bridges", []) or []),
             )
         )
         manifest_refs = set(inventory.references)
@@ -6576,6 +6634,7 @@ def _main_dispatch(args, log_workflow_step):  # noqa: C901  # large CLI dispatch
             config=cfg,
             specs_dir=args.specs_dir,
             constraints=placement_constraints,
+            ground_bridges=list(getattr(compiled.ir, "ground_bridges", []) or []),
         )
         placements = opt_result["placements"]
         if set(placements) != set(inventory.references):
