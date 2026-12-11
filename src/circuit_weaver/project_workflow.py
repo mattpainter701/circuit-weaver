@@ -889,6 +889,9 @@ def _execute_stage(
                 str(height),
                 *(["--clearance", str(options["clearance_mm"])] if "clearance_mm" in options else []),
                 *(["--minimum-drill", str(options["minimum_drill_mm"])] if "minimum_drill_mm" in options else []),
+                # The design's authored board rules (copper keep-outs) are
+                # written where the board's geometry is established.
+                *(["--design", str(_spec_path(root))] if _project_has_spec(root) else []),
                 *_tool_args(options, "kicad_python_path"),
             ],
             root,

@@ -433,7 +433,7 @@ def external_pullup_nets(ir: "DesignIR | None") -> dict[str, dict[str, Any]]:
     return result
 
 
-def _normalize_pcb_constraint(item: dict[str, Any]) -> dict[str, Any]:
+def _normalize_pcb_constraint(item: dict[str, Any], index: int = 0) -> dict[str, Any]:
     if not isinstance(item, dict):
         raise TypeError("pcb_constraints entries must be objects")
     normalized = copy.deepcopy(item)
@@ -442,6 +442,12 @@ def _normalize_pcb_constraint(item: dict[str, Any]) -> dict[str, Any]:
         valid = ", ".join(sorted(_PCB_CONSTRAINT_KINDS))
         raise ValueError(f"Unknown PCB constraint kind '{normalized['kind']}'. Expected one of: {valid}")
     normalized["target"] = str(normalized.get("target", "")).strip()
+    if normalized["kind"] == "keepout":
+        from .pcb_keepouts import normalize_keepout
+
+        # A keep-out that excludes copper is written to the board; a malformed
+        # one must stop here, not be skipped later.
+        normalized = normalize_keepout(normalized, index)
     return normalized
 
 
@@ -660,7 +666,9 @@ def normalize_design_spec(spec: dict[str, Any]) -> DesignIR:
             _normalize_override(item) for item in (spec.get("approved_overrides") or []) if isinstance(item, dict)
         ],
         pcb_constraints=[
-            _normalize_pcb_constraint(item) for item in (spec.get("pcb_constraints") or []) if isinstance(item, dict)
+            _normalize_pcb_constraint(item, index)
+            for index, item in enumerate(spec.get("pcb_constraints") or [])
+            if isinstance(item, dict)
         ],
         operating_cases=operating_cases,
         external_pullups=_normalize_external_pullups(_outer_or_inner("external_pullups")),

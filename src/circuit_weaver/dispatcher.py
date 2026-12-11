@@ -4663,6 +4663,10 @@ def main() -> None:
     build_p.add_argument("--clearance", type=float, help="Explicit default clearance in mm for a new prototype project")
     build_p.add_argument("--minimum-drill", type=float, help="Explicit minimum drill in mm for a new prototype project")
     build_p.add_argument("--overwrite", action="store_true")
+    build_p.add_argument(
+        "--design",
+        help="Matching design YAML/JSON; its authored board rules (copper keep-outs) are written to the board",
+    )
     build_p.add_argument("--kicad-python-path", help="Python interpreter with KiCad pcbnew installed")
 
     preview_p = subparsers.add_parser(
@@ -6101,6 +6105,7 @@ def _main_dispatch(args, log_workflow_step):  # noqa: C901  # large CLI dispatch
             clearance_mm=args.clearance, minimum_drill_mm=args.minimum_drill,
             overwrite=args.overwrite, kicad_python_path=args.kicad_python_path,
             project_root=args.project_root,
+            **({"design_spec": _load_spec_file(args.design)} if args.design else {}),
         )))
         _print_json(result)
         raise SystemExit(0 if result["status"] == "ok" else 1)
