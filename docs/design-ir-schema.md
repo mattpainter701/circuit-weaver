@@ -196,7 +196,7 @@ pcb_constraints:
     constraint: "minimum 0.5mm trace width"
 ```
 
-Records with `kind` are machine-read. `kind: placement` fixes the board outline, a part's position, edge or neighbour. The three kinds below describe copper. Their coordinates are millimetres from the top-left corner of the board outline, the frame `kind: placement` uses.
+Records with `kind` are machine-read. `kind: placement` fixes the board outline, a part's position, edge or neighbour. The first three kinds below describe copper; `kind: placement_region` confines parts. Their coordinates are millimetres from the top-left corner of the board outline, the frame `kind: placement` uses.
 
 ### Keep-out areas (`kind: keepout`)
 
@@ -259,6 +259,57 @@ pcb_constraints:
 `plane-pcb --design design.yaml` pours every region in one run, each net inside its own rectangle on its own layers, as zones named `cw-pour:<id>`. The `--plan` file then holds the fill settings and `protected_connections` only. Without `--design`, or when the design has no `copper_pour` record, `plane-pcb` pours the plan's single net over the whole board as before.
 
 Refused, before the board is changed: regions that overlap on a shared layer, a region that reaches into a keep-out excluding `copper_pour`, a region outside the outline, a net the board does not have, and a pour that nothing of its net connects to on a layer. The rules file that travels with the board applies to pours as well: KiCad's zone filler keeps a pour back from copper of another domain by the distance an `isolation` record declares, and the poured board is published only after it passes KiCad DRC with those rules.
+
+### Placement regions (`kind: placement_region`)
+
+A rectangle that the courtyard of every part it confines must stay inside. Use one per isolated section (and,
+optionally, one for the main section) to keep ground domains apart during automatic placement.
+
+```yaml
+pcb_constraints:
+  - {kind: placement, target: board, board_width_mm: 80, board_height_mm: 40}   # required with regions
+  - kind: placement_region
+    id: iso_a                   # letters, digits, '_', '-', '.'; unique
+    x_mm: 41.25                 # or x1/y1/x2/y2 corners
+    y_mm: 0
+    width_mm: 38.75
+    height_mm: 40
+    domain: GND_ISO_A           # a ground net: every part whose ground evidence puts it in that domain
+    members: [R7]               # optional explicit references; domain and members may be combined
+    reason: "Isolated section A"   # required
+  - {kind: placement, target: U5, x: 40, y: 20, rotation: 270}   # parts spanning two domains: fix them on the barrier
+```
+
+| Field | Meaning |
+|-|-|
+| `domain` | A ground net. The region confines the parts `partition_ground_domains` assigns to that domain, after `ground_bridges`. |
+| `members` | Part references confined to the region. A part that spans two domains cannot be a member. |
+| `reason` | Required. |
+
+Membership:
+
+- A part with no ground evidence follows its support owner, else the region it shares the most signal nets (not
+  grounds, not supply rails) with. A tie or no connection leaves it free. Every inference is reported.
+- Parts that span two or more domains (isolators, isolated converters) are never confined. Fix them across the
+  barrier with `kind: placement` x/y; an unfixed one gets the warning `placement-region-spanning-part-not-fixed`.
+- A region may also cover the main domain, so the logic parts keep to their area.
+
+Placement keeps every confined courtyard inside its region in seeding, cost, legalization, every search move, the
+reference-tidy retries and connector slot swaps (connectors trade slots only within one region). A part outside its
+region is a hard defect. A connector (category `connector`, `usb` or `rf`, or a `J` reference) confined to a region
+without an authored edge or fixed position is drawn to the board edges the region touches; a region that touches no
+board edge gives it no preference. Regions are scored by the Python scorer: `auto` uses it, `rust` is refused.
+
+Refused when the spec is loaded: a missing `reason`, a non-positive size, neither `domain` nor `members`, an unknown
+key, two regions with one id, overlapping regions, two regions for one ground net, and a part listed in two regions.
+Reported by `validate` and blocking at `place` ([validation codes](validation-codes.md#placement-regions)): an unknown
+domain or part, a part in two regions, a region off the board or without a declared outline, a fixed part outside its
+region, and a region whose parts cannot fit.
+
+`placement_result.json` (review and `place`) carries a `placement_regions` block: each region with its members,
+inferred memberships, unconfined and spanning parts, connector edge preferences, parts outside their region, and the
+measured `overlapping_domain_pairs` and `min_inter_domain_courtyard_distance_mm`. `placement_readiness.json` lists the
+regions and their members. Coordinates are relative to the board outline's top-left corner.
 
 ## Project-Local Parts (`components_db`)
 

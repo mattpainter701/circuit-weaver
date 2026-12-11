@@ -28,7 +28,10 @@ Three validation categories are **hard-gated** at generation time — `generate_
 
 The category also carries one **warning**, which never blocks generation or placement:
 
-- `ground-domains-not-separated` — the design has more than one [ground domain](#ground-domains) after `ground_bridges` merging. Automatic placement does not keep ground domains apart, so parts of different domains can be placed side by side. The message says whether the design declares a clearance between every pair of domains ([isolation between domains](#isolation-between-domains)). See [ground domains in placement](#ground-domains-in-placement).
+- `ground-domains-not-separated` — the design has more than one [ground domain](#ground-domains) after `ground_bridges` merging. Without [placement regions](#placement-regions) automatic placement does not keep ground domains apart, so parts of different domains can be placed side by side. The message says whether the design declares a clearance between every pair of domains ([isolation between domains](#isolation-between-domains)) and what its placement regions cover. See [ground domains in placement](#ground-domains-in-placement).
+- `placement-region-spanning-part-not-fixed` — a part spans two ground domains, the design has placement regions, and the part has no fixed position ([placement regions](#placement-regions)).
+
+Errors of [placement regions](#placement-regions) (`placement-region-*`) are in this category too and block readiness.
 
 `--no-require-valid` still bypasses **soft** electrical warnings: crystal-load tolerance, rc/lc-filter cutoff hints, cap-voltage derating hints, power-budget definition gaps, thermal margin warnings, signal-integrity termination hints.
 
@@ -119,7 +122,36 @@ Automatic decoupling uses the same rule: each capacitor returns to the ground pi
 
 A single-domain design gets no finding and none of these fields, apart from an empty `warnings` list in `placement_readiness.json`. Because it is a warning, `validate --strict` fails on a multi-domain design.
 
-**Fix:** Place each domain on purpose with `placement` constraints, put the spanning parts on the boundary, and declare the required distance with a `kind: isolation` record and the barrier with a copper `kind: keepout` ([design IR schema](design-ir-schema.md#pcb-constraints)). If the grounds are joined on purpose, declare them under `ground_bridges`. Field connectors can be pinned to an edge with a `placement` constraint ([place-pcb](cli-reference.md#place-pcb)). Domain-aware automatic placement is proposed in [ground-domain placement](proposals/placement-ground-domains.md).
+With `kind: placement_region` records the warning changes:
+
+- `validate` keeps it (nothing is placed yet). The message says whether the regions cover every domain and that the place stage measures them; the finding carries `placement_regions` with `source: declared`.
+- On a placement (`placement_result.json`, `place`) it is dropped when every domain present is covered by a region, no region finding blocks, and no part lies outside its region. Otherwise it stays, says which domains are uncovered or how many parts are outside, and carries `placement_regions` with `source: placement`.
+
+**Fix:** Declare a [placement region](#placement-regions) per domain, fix the spanning parts on the boundary, and declare the required distance with a `kind: isolation` record and the barrier with a copper `kind: keepout` ([design IR schema](design-ir-schema.md#pcb-constraints)). If the grounds are joined on purpose, declare them under `ground_bridges`. Field connectors can be pinned to an edge with a `placement` constraint ([place-pcb](cli-reference.md#place-pcb)); a connector confined to a region is drawn to the board edges that region reaches.
+
+#### Placement regions
+
+**What it checks:** `kind: placement_region` records ([design IR schema](design-ir-schema.md#placement-regions-kind-placement_region)) against the parts of the design (including generated support parts) and the declared board outline.
+
+**Sub-codes** (category `placement_readiness`):
+- `placement-region-unknown-domain` — error: `domain` is not a ground net of any part.
+- `placement-region-duplicate-domain` — error: two regions name domains that `ground_bridges` join into one.
+- `placement-region-unknown-member` — error: `members` names a part the design does not have.
+- `placement-region-member-conflict` — error: a member belongs to another region through its ground domain.
+- `placement-region-member-spans-domains` — error: a member spans two or more ground domains; such parts are never confined.
+- `placement-region-outside-board` — error: the rectangle leaves the board outline.
+- `placement-region-without-board` — error: the design declares no board outline, so the rectangle describes nothing.
+- `placement-region-fixed-part-outside` — error: a confined part is fixed outside its region (validate checks the fixed point; placement checks the real courtyard).
+- `placement-region-spanning-part-not-fixed` — warning: a part that spans domains has no fixed position. It is placed freely; fix it across the barrier.
+- `placement-region-membership-inferred` — info: a part with no ground evidence was confined through its support owner or the signal nets it shares with a region.
+
+Refused earlier, when the spec is normalized: a missing `reason`, a non-positive size, neither `domain` nor `members`, unknown keys, a repeated `id`, overlapping regions, two regions for one ground net, and a part listed in two regions.
+
+**At placement.** The same findings, measured with the real courtyards, plus `placement-region-capacity` (the courtyards of a region's parts, with the part gap, need more area than the region has, or a part fits in no orientation), block the placement: the search is not run, `quality.review_required` is true, `placement_result.json` has `placement_regions.status: blocked`, and `place` fails with `placement-region-blocked` naming the region. A courtyard outside its region after the search is a hard defect (`constraint_evaluation.violations[].kind: placement_region`).
+
+`placement_regions` in `placement_result.json` (review and `place`) lists each region and its members, `inferred_memberships`, `unconfined_parts`, `spanning_parts`, `uncovered_domains`, `connector_edges`, `parts_outside_region`, `blockers` and `measured` (`overlapping_domain_pairs`, `min_inter_domain_courtyard_distance_mm` and the closest pair). `placement_readiness.json` lists the regions, their members and the inferred memberships under `placement_regions`.
+
+**Fix:** Correct the record, enlarge or move the region, or move the fixed part.
 
 #### Isolation between domains
 

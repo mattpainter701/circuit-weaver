@@ -12,10 +12,17 @@ Implemented so far:
   and the router respects it. The strip is authored, not derived from domain regions.
 - Outside the staged plan: `kind: copper_pour` regions, so each domain can have its own ground pour
   ([design IR schema](../design-ir-schema.md#pcb-constraints)).
+- Stage 2, authored: `kind: placement_region` records
+  ([design IR schema](../design-ir-schema.md#placement-regions-kind-placement_region),
+  [validation codes](../validation-codes.md#placement-regions)). The author draws the floorplan; the optimizer keeps
+  each part in its region. Option B's automatic floorplan (step 2, slicing the board by area share) is not built.
+- Stage 5: a connector confined to a region, without an authored edge or fixed position, is drawn to the board edges
+  its region touches.
 
-Domain-aware automatic placement (stages 2, 3 and 5) does not exist. Today an isolated board is laid out by fixing each
-part with `kind: placement`, drawing the barrier as a copper keep-out and declaring the distance; the workflow then
-enforces both through `route`. The sections below describe the engine before stage 1 unless they say otherwise.
+Today an isolated board is laid out by declaring one region per domain, fixing the parts that span domains across the
+barrier, drawing the barrier as a copper keep-out and declaring the distance; the workflow then enforces all of them
+through `route`. Without regions, placement still interleaves domains. The sections below describe the engine before
+stage 1 unless they say otherwise.
 
 ## The gap
 
@@ -169,7 +176,8 @@ What was built:
 
 Still open:
 
-- Placement: the region gap, and courtyard distance between parts of different domains (stage 2).
+- Placement: a region gap derived from the declared clearance (authored regions leave the gap to the author; the
+  measured minimum courtyard distance between domains is reported).
 - Routing: Freerouting does not read the rule. An authored keep-out strip between the sections keeps the router out of
   the gap. Deriving the strip from domain regions, cut around spanning footprints, or writing class-to-class clearances
   into the DSN, is stage 4.
@@ -196,7 +204,7 @@ Open question: `ground_bridges` merges domains for validation. A net tie really 
 |-|-|-|
 | 0 (done) | `ground-domains-not-separated` warning in `validate`, `placement_readiness.json`, placement review files and `place-pcb`; `placed_extents.overlapping_domain_pairs` | `tests/test_placement_ground_domains.py`: two-domain design warns in all surfaces and no stage fails; single-domain and bridged designs get nothing; a bridge declaration changes no placement. |
 | 1 (done) | `kind: isolation` schema and validation; net-to-domain map; DRU rendering; `build` writes the rules | `tests/test_isolation_rules.py`, `tests/test_isolated_board_workflow.py`: normalization rejects each malformed case; a fixture board with tracks of two domains closer than the clearance fails KiCad DRC and passes when moved apart; no record lands in `unemitted`; the warning says a clearance is declared and placement still does not separate. |
-| 2 | Domain regions in the Python optimizer; native scorer bypassed when regions exist | Generic two-domain and five-domain fixtures: `overlapping_domain_pairs == []`; minimum courtyard distance between parts of different domains is at least the declared clearance; every spanning part lies in the strip between its two regions; an impossible split is a blocking finding; `placement_result.json` of the single-domain samples is byte-identical before and after; all `tests/test_placement*.py` pass unchanged. The warning is dropped only when the measurement holds. |
+| 2 (authored regions done) | Domain regions in the Python optimizer; native scorer bypassed when regions exist | Generic two-domain and five-domain fixtures: `overlapping_domain_pairs == []`; minimum courtyard distance between parts of different domains is at least the declared clearance; every spanning part lies in the strip between its two regions; an impossible split is a blocking finding; `placement_result.json` of the single-domain samples is byte-identical before and after; all `tests/test_placement*.py` pass unchanged. The warning is dropped only when the measurement holds. |
 | 3 | Region term in `native/placement`, `MODEL_VERSION` 2 | `tests/test_placement_scoring.py` parity cases include regions; the Python and native runs select the same layout on the fixtures; wheels rebuilt. |
 | 4 (authored strip done) | Routing honours the gap (keepout strip or DSN clearance classes) | Done for a strip the design authors as a copper keep-out (`tests/test_copper_keepouts.py`, `tests/test_isolated_board_workflow.py`: a two-domain fixture routes and passes DRC with the isolation rules and no copper enters the strip). Open: the strip derived from regions; the five-domain fixture; no track of one domain enters another domain's region. |
-| 5 | Field connectors of a domain default to the outer edge of that domain's region, through the existing edge rule, only when no edge is authored | Connectors of each domain end within `max_distance_mm` of a board edge inside their region; authored edge and fixed constraints are unchanged. |
+| 5 (done for authored regions) | Field connectors of a domain default to the outer edge of that domain's region, through the existing edge rule, only when no edge is authored | Connectors of each domain end within `max_distance_mm` of a board edge inside their region; authored edge and fixed constraints are unchanged. |
