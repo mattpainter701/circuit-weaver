@@ -435,7 +435,10 @@ def _place_pcb_once(
         authored_gap = _design_min_component_gap(design_spec)
         fallback_gap = max(authored_gap, feedback_min_component_gap_mm or 0.0)
         preferred_gap = authored_gap
-        if tidy_references:
+        # The native floor reserves room between parts for printed reference labels.
+        # Designators moved to the fabrication layer need none, so only the authored
+        # gap applies; on a dense board the floor (about 2.5 mm) leaves no legal packing.
+        if tidy_references and not references_on_fab:
             preferred_gap = _effective_min_component_gap(
                 design_spec, reference_gap_floor, feedback_min_component_gap_mm)
             constraints.append({"kind": "placement", "target": "board",
