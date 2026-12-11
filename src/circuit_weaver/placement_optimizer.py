@@ -2902,6 +2902,32 @@ def _legalize_overlaps(
 ) -> tuple[list[ComponentPlacement], int]:
     """Deterministically move colliding parts to the nearest free location.
 
+    Parts are taken owners first, in reference order. Inside placement regions the
+    free space is bounded, and in reference order the many small parts without an
+    owner (C..., R...) can claim a region before its ICs (U...) and leave no hole
+    large enough for them. When that leaves parts unplaced, the pass is repeated with
+    the largest parts first (connectors pulled to their region edge before them), and
+    the result with fewer unplaced parts is kept. Every placement that legalized in
+    reference order is therefore unchanged, and region-free designs never repeat.
+    """
+    legalized, moved, unresolved = _legalize_overlaps_ordered(state, config, constraint_plan)
+    if unresolved and constraint_plan is not None and constraint_plan.regions:
+        retry, retry_moved, retry_unresolved = _legalize_overlaps_ordered(
+            state, config, constraint_plan, size_first=True)
+        if retry_unresolved < unresolved:
+            return retry, retry_moved
+    return legalized, moved
+
+
+def _legalize_overlaps_ordered(
+    state: list[ComponentPlacement],
+    config: PlacementConfig,
+    constraint_plan: _ConstraintPlan | None = None,
+    *,
+    size_first: bool = False,
+) -> tuple[list[ComponentPlacement], int, int]:
+    """One legalization pass; returns the placements, moved count and unplaced count.
+
     Simulated annealing is a proposal engine, not a packing guarantee.  This
     final legalization pass processes owners before their support parts and
     searches an expanding 0.5 mm grid, preventing a visually plausible result
@@ -2912,16 +2938,13 @@ def _legalize_overlaps(
     step = max(0.5, min(config.min_component_gap_mm, 1.0))
     max_ring = int(math.ceil(max(config.board_width_mm, config.board_height_mm) / step))
 
-    regions_present = bool(constraint_plan and constraint_plan.regions)
+    edge_preferred = set(constraint_plan.region_edges) if size_first and constraint_plan else set()
+    unresolved = 0
 
     def _footprint_area(placement: ComponentPlacement) -> float:
         width, height = _effective_dimensions(placement)
         return width * height
 
-    # Inside a region the free space is bounded, so place the largest parts first:
-    # in reference order the many small parts without an owner (C..., R...) claim the
-    # region before the ICs (U...) and leave no hole large enough for them.
-    # Region-free designs keep the original order and therefore their placements.
     ordered = [
         placement
         for _index, placement in sorted(
@@ -2929,7 +2952,8 @@ def _legalize_overlaps(
             key=lambda item: (
                 not item[1].constraint_locked,
                 bool(item[1].parent_ref),
-                -_footprint_area(item[1]) if regions_present else 0.0,
+                item[1].ref not in edge_preferred if size_first else False,
+                -_footprint_area(item[1]) if size_first else 0.0,
                 item[0],
             ),
         )
@@ -3044,10 +3068,11 @@ def _legalize_overlaps(
                 moved += 1
             else:
                 placement.x, placement.y = desired_x, desired_y
+                unresolved += 1
         spatial.add(len(legalized), placement)
         legalized.append(placement)
 
-    return legalized, moved
+    return legalized, moved, unresolved
 
 
 def _constraint_evaluation(
