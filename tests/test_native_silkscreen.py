@@ -719,3 +719,65 @@ def test_native_inspect_reports_horizontal_reference_size_without_mutation(tmp_p
     # The native helper checks the in-memory footprint angle, field position,
     # field angle, text size, visibility, and lock states before and after
     # `_inspect`, including an authored vertical field on a rotated footprint.
+
+
+def _reference_layer_names(board_path: Path, native_tools) -> dict:
+    python, _root = native_tools
+    script = r'''
+import json, pcbnew, sys
+board = pcbnew.LoadBoard(sys.argv[1])
+print(json.dumps({f.GetReference(): board.GetLayerName(f.Reference().GetLayer()) for f in board.GetFootprints()}))
+'''
+    process = subprocess.run([python, "-c", script, str(board_path)], capture_output=True, text=True, timeout=30)
+    assert process.returncode == 0, process.stdout + process.stderr
+    return json.loads(process.stdout.strip().splitlines()[-1])
+
+
+@pytest.mark.skip_category("optional-tool")
+def test_references_on_fab_move_every_designator_off_silkscreen(tmp_path, native_tools):
+    # Dense boards may keep reference designators on the fabrication layer (assembly
+    # drawing, not printed) when they cannot all be printed clear of pads and parts.
+    source = _make_dense_board(tmp_path, native_tools)
+    inspect = run_kicad("inspect", board=str(source), python_path=native_tools[0])
+    placements = {
+        item["ref"]: {key: item[key] for key in ("x", "y", "rotation", "layer")}
+        for item in inspect["footprints"]
+    }
+    refs = tuple(sorted(placements))
+    before = _field_snapshot(source, native_tools, refs)
+    output = tmp_path / "fab-references.kicad_pcb"
+    result = run_kicad("place", board=str(source), output=str(output), placements=placements,
+                       tidy_references=True, references_on_fab=True, python_path=native_tools[0])
+
+    assert result["status"] == "ok", result
+    assert result["references_on_fab"] == {"moved_count": len(refs), "layer": "fabrication"}
+    # No reference field is left on silkscreen, so the label gate has nothing to fault.
+    assert result["silkscreen"]["unresolved_count"] == 0
+    assert result["silkscreen"]["remaining_conflict_count"] == 0
+    after = _field_snapshot(output, native_tools, refs)
+    layers_before = _reference_layer_names(source, native_tools)
+    layers_after = _reference_layer_names(output, native_tools)
+    for ref in refs:
+        assert layers_after[ref] in ("F.Fab", "B.Fab"), (ref, layers_after[ref])
+        assert layers_after[ref][0] == layers_before[ref][0]       # same board side
+        for key in ("text", "size", "uuid"):
+            assert after[ref][key] == before[ref][key]
+
+
+@pytest.mark.skip_category("optional-tool")
+def test_without_the_option_references_stay_on_silkscreen(tmp_path, native_tools):
+    source = _make_board(tmp_path, native_tools)
+    inspect = run_kicad("inspect", board=str(source), python_path=native_tools[0])
+    placements = {
+        item["ref"]: {key: item[key] for key in ("x", "y", "rotation", "layer")}
+        for item in inspect["footprints"]
+    }
+    output = tmp_path / "silk-references.kicad_pcb"
+    result = run_kicad("place", board=str(source), output=str(output), placements=placements,
+                       tidy_references=True, python_path=native_tools[0])
+
+    assert result["status"] == "ok", result
+    assert "references_on_fab" not in result
+    layers = _reference_layer_names(output, native_tools)
+    silk = ("F.Silkscreen", "B.Silkscreen", "F.SilkS", "B.SilkS")
+    assert all(layers[ref] in silk for ref in ("R1", "R2", "C1")), layers

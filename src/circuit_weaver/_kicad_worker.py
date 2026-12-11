@@ -976,6 +976,23 @@ def _field_visible(field):
         return True
 
 
+def _move_references_to_fab(board, pcbnew):
+    """Move each silkscreen reference field to the fabrication layer of the same side.
+
+    Only the field's layer changes: its text, position, size, angle and visibility,
+    and every footprint position, stay as they are.
+    """
+    target = {pcbnew.F_SilkS: pcbnew.F_Fab, pcbnew.B_SilkS: pcbnew.B_Fab}
+    moved = []
+    for footprint in board.GetFootprints():
+        field = footprint.Reference()
+        layer = field.GetLayer()
+        if layer in target:
+            field.SetLayer(target[layer])
+            moved.append(footprint.GetReference())
+    return {"moved_count": len(moved), "layer": "fabrication"}
+
+
 def _reference_entries(board, pcbnew):
     entries = []
     for footprint in board.GetFootprints():
@@ -1543,6 +1560,7 @@ def execute(request):
     operation = request["operation"]
     tidy_summary = None
     label_repair = None
+    references_on_fab = None
     refinement = None
     cleanup = None
     plane_cleanup = None
@@ -2151,6 +2169,8 @@ def execute(request):
             if current.x != target.x or current.y != target.y or rotation_delta > 1e-6:
                 f.SetPosition(target)
                 f.SetOrientationDegrees(p["rotation"])
+        if request.get("references_on_fab") is True:
+            references_on_fab = _move_references_to_fab(board, pcbnew)
         if request.get("tidy_references") is True:
             reference_positions_before_tidy = {
                 footprint.GetReference(): (footprint.Reference().GetTextPos().x,
@@ -2367,6 +2387,8 @@ def execute(request):
         result["copper_pours"] = copper_pours
     if plane_stitching is not None:
         result["plane_stitching"] = plane_stitching
+    if references_on_fab is not None:
+        result["references_on_fab"] = references_on_fab
     if tidy_summary is not None:
         result["silkscreen"] = _reference_conflict_report(
             reloaded, pcbnew, tidy_summary["moved_count"],

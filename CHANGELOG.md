@@ -7,6 +7,8 @@
 
 ### Added
 
+- The workflow `place` stage accepts `reference_labels: fabrication` (`place-pcb --references-on-fab`), which moves every reference designator from silkscreen to the fabrication layer of its side. A dense board whose designators could not all be printed clear of pads and parts was rejected by the label check even when its placement passed DRC. [Project workflows](docs/project-workflows.md)
+
 - The workflow `place` stage accepts `place_timeout` (300 to 7,200 seconds; default 300). A large board, above all one with placement regions, which use the Python scorer, could not finish inside the fixed 300 s limit. [Project workflows](docs/project-workflows.md)
 
 - `validate` accepts `--json` to print the report as one JSON document regardless of terminal color support, with `--detailed-score` and `--enhanced` results included in the same document. [CLI reference](docs/cli-reference.md#validate)

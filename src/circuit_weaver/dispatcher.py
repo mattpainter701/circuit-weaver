@@ -4829,6 +4829,8 @@ def main() -> None:
     place_p.add_argument("--design", help="Matching design YAML/JSON supplying component roles and constraints")
     place_p.add_argument("--tidy-references", action="store_true",
                          help="Place readable native reference fields outside component bodies")
+    place_p.add_argument("--references-on-fab", action="store_true",
+                         help="Move reference designators from silkscreen to the fabrication layer (not printed)")
     place_p.add_argument("--overwrite", action="store_true")
     place_p.add_argument("--kicad-python-path", help="Python interpreter with KiCad pcbnew installed")
 
@@ -6313,6 +6315,7 @@ def _main_dispatch(args, log_workflow_step):  # noqa: C901  # large CLI dispatch
             overwrite=args.overwrite, kicad_python_path=args.kicad_python_path,
             design_spec=_load_spec_file(args.design) if args.design else None,
             tidy_references=args.tidy_references,
+            references_on_fab=bool(getattr(args, "references_on_fab", False)),
         )))
         _print_json(result)
         raise SystemExit(0 if result["status"] == "ok" else 1)

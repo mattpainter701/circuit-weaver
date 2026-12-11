@@ -491,6 +491,8 @@ def _normalize_options(options: dict[str, Any] | None) -> dict[str, Any]:
     ):
         raise WorkflowError("invalid_options", "ground_plane_repair_thermals requires an authored ground_plane, "
                             "ground_plane_after_route=true, and copper_layers=4")
+    if "reference_labels" in normalized and normalized["reference_labels"] not in ("silkscreen", "fabrication"):
+        raise WorkflowError("invalid_options", "reference_labels must be \"silkscreen\" or \"fabrication\"")
     if "place_timeout" in normalized:
         value = normalized["place_timeout"]
         if (isinstance(value, bool) or not isinstance(value, (int, float))
@@ -929,6 +931,7 @@ def _execute_stage(
                 str(iterations),
                 *_tool_args(options, "kicad_python_path"),
                 "--tidy-references",
+                *(["--references-on-fab"] if options.get("reference_labels") == "fabrication" else []),
             ]
             has_design = _has_spec(root)
             design = _spec_path(root) if has_design else None

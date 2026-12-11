@@ -384,12 +384,15 @@ def _place_pcb_once(
     design_spec: dict[str, Any] | None = None, tidy_references: bool = False,
     feedback_min_component_gap_mm: float | None = None,
     expected_snapshots: dict[Path, str | None] | None = None,
+    references_on_fab: bool = False,
 ) -> dict[str, Any]:
     """Place an unrouted rectangular board, preserving all real pads and nets."""
     source, destination = Path(board_path).resolve(), Path(output_path).resolve()
     try:
         if not isinstance(tidy_references, bool):
             raise ValueError("tidy_references must be a boolean")
+        if not isinstance(references_on_fab, bool):
+            raise ValueError("references_on_fab must be a boolean")
         if (feedback_min_component_gap_mm is not None
                 and (isinstance(feedback_min_component_gap_mm, bool)
                      or not isinstance(feedback_min_component_gap_mm, (int, float))
@@ -604,13 +607,15 @@ def _place_pcb_once(
             snapshots = _prepare_settings(source, staged)
             snapshots.update(original_snapshots)
             applied = run_kicad("place", board=str(source), output=str(staged), placements=placements,
-                                tidy_references=tidy_references,
+                                tidy_references=tidy_references, references_on_fab=references_on_fab,
                                 python_path=kicad_python_path,
                                 timeout=_native_place_timeout_seconds(len(placements)))
             if applied["status"] != "ok":
                 return {**applied, "placement": result} if tidy_references else applied
             if tidy_references:
                 result["silkscreen"] = applied.get("silkscreen", {})
+            if references_on_fab:
+                result["references_on_fab"] = applied.get("references_on_fab", {})
             keepouts = copper_keepout_report(applied, inspection)
             if keepouts is not None:
                 result["copper_keepouts"] = keepouts
@@ -647,16 +652,26 @@ def place_pcb(
     board_path: str | Path, output_path: str | Path, *, iterations: int = 5000, seed: int = 0,
     overwrite: bool = False, kicad_python_path: str | Path | None = None,
     design_spec: dict[str, Any] | None = None, tidy_references: bool = False,
+    references_on_fab: bool = False,
 ) -> dict[str, Any]:
-    """Place a board, retrying a small deterministic seed set for tidy silk."""
+    """Place a board, retrying a small deterministic seed set for tidy silk.
+
+    ``references_on_fab`` moves every reference designator from silkscreen to the
+    fabrication layer of its side: it appears on assembly drawings and is not printed.
+    Dense boards use it when the designators cannot all be printed clear of pads and
+    parts; the silkscreen label gate then has no reference fields to check.
+    """
     if not isinstance(tidy_references, bool):
         return {"status": "error", "message": "tidy_references must be a boolean"}
+    if not isinstance(references_on_fab, bool):
+        return {"status": "error", "message": "references_on_fab must be a boolean"}
     if isinstance(seed, bool) or not isinstance(seed, int):
         return {"status": "error", "message": "seed must be an integer"}
     if not tidy_references:
         return _place_pcb_once(
             board_path, output_path, iterations=iterations, seed=seed, overwrite=overwrite,
             kicad_python_path=kicad_python_path, design_spec=design_spec, tidy_references=False,
+            references_on_fab=references_on_fab,
         )
 
     source, destination = Path(board_path).resolve(), Path(output_path).resolve()
@@ -687,6 +702,7 @@ def place_pcb(
                 candidate = _place_pcb_once(
                     source, candidate_path, iterations=iterations, seed=attempt_seed, overwrite=False,
                     kicad_python_path=kicad_python_path, design_spec=design_spec, tidy_references=True,
+                    references_on_fab=references_on_fab,
                     feedback_min_component_gap_mm=feedback_gap,
                     expected_snapshots=original_snapshots,
                 )
