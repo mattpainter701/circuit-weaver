@@ -53,6 +53,7 @@ _CHILD_ENV = "CIRCUIT_WEAVER_WORKFLOW_CHILD"
 # still have to run after it; the parent must not expire at the router deadline.
 _ROUTE_NATIVE_POSTPROCESS_SECONDS = 600
 _STAGE_TIMEOUTS = {"build": 900, "place": 300, "route": 4200, "preview": 180}
+_PLACE_TIMEOUT_MAX = 7200
 _APPEND_ONLY_OUTPUTS = {"design.log", "circuit-weaver.log"}
 _PROJECT_INPUT_SUFFIXES = {".kicad_pro", ".kicad_sch", ".kicad_pcb", ".zip", ".yaml", ".yml", ".json"}
 _SPEC_SUFFIXES = {".yaml", ".yml", ".json"}
@@ -490,6 +491,14 @@ def _normalize_options(options: dict[str, Any] | None) -> dict[str, Any]:
     ):
         raise WorkflowError("invalid_options", "ground_plane_repair_thermals requires an authored ground_plane, "
                             "ground_plane_after_route=true, and copper_layers=4")
+    if "place_timeout" in normalized:
+        value = normalized["place_timeout"]
+        if (isinstance(value, bool) or not isinstance(value, (int, float))
+                or not math.isfinite(value) or not _STAGE_TIMEOUTS["place"] <= value <= _PLACE_TIMEOUT_MAX):
+            raise WorkflowError(
+                "invalid_options",
+                f"place_timeout must be between {_STAGE_TIMEOUTS['place']} and {_PLACE_TIMEOUT_MAX} seconds",
+            )
     if "route_recovery_timeout" in normalized:
         value = normalized["route_recovery_timeout"]
         if (isinstance(value, bool) or not isinstance(value, (int, float))
@@ -925,7 +934,10 @@ def _execute_stage(
             design = _spec_path(root) if has_design else None
             if design is not None:
                 args.extend(["--design", str(design)])
-            result = _cli(stage, args, root, _STAGE_TIMEOUTS[stage])
+            # A large board can need longer than the default, above all when placement regions
+            # force the Python scorer; the author may raise the limit, never lower it.
+            place_timeout = math.ceil(float(options.get("place_timeout", _STAGE_TIMEOUTS[stage])))
+            result = _cli(stage, args, root, place_timeout)
             _require_ok(result, stage)
             if "copper_layers" in options:
                 _require_workflow_stackup(out, options)

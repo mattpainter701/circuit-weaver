@@ -154,6 +154,7 @@ files, and differently named JSON designs remain supported.
 | Option | Native routing flag | Accepted values |
 | --- | --- | --- |
 | `copper_layers` | `build-pcb --copper-layers` | Integer `2` or `4`; default `2` |
+| `place_timeout` | place-stage time limit | Seconds, 300–7,200; default 300. Raise it for large boards, above all with placement regions, which use the Python scorer |
 | `ground_plane` | route-stage zone plan | Object with `net`, `layers`, `edge_clearance_mm`, `clearance_mm`, `min_thickness_mm`, `thermal_gap_mm`, `thermal_spoke_width_mm`, and `protected_connections` |
 | `route_timeout` | `--timeout` | Positive seconds; workflow clamps the router budget to 1–1,800 seconds |
 | `route_max_passes` | `--max-passes` | Integer 0–9,999; 0 leaves the pass count unlimited |
