@@ -49,6 +49,7 @@ _OVERRIDE_KINDS = {
 _PCB_CONSTRAINT_KINDS = {
     "approved_substitution",
     "diff_pair",
+    "isolation",
     "keepout",
     "length_match",
     "net_class",
@@ -448,6 +449,12 @@ def _normalize_pcb_constraint(item: dict[str, Any], index: int = 0) -> dict[str,
         # A keep-out that excludes copper is written to the board; a malformed
         # one must stop here, not be skipped later.
         normalized = normalize_keepout(normalized, index)
+    elif normalized["kind"] == "isolation":
+        from .pcb_isolation import normalize_isolation
+
+        # Distances between isolated domains are authored; a record without
+        # them, or without a reason, is rejected instead of defaulted.
+        normalized = normalize_isolation(item, index)
     return normalized
 
 

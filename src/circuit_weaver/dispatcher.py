@@ -934,6 +934,49 @@ def _validate_decoupling_packages(compiled: CompiledDesign) -> list[ValidationMe
     return messages
 
 
+def _validate_isolation(compiled: CompiledDesign) -> list[ValidationMessage]:
+    """Check ``kind: isolation`` records against the design's ground domains.
+
+    A record that names an unknown or bridged domain, covers a pair twice, or
+    meets a net that belongs to both sides is an error: its rule could not be
+    enforced. An accepted record is reported with its authored distances.
+    """
+    from .pcb_isolation import isolation_plan
+
+    constraints = list(getattr(compiled.ir, "pcb_constraints", None) or [])
+    if not any(str(item.get("kind") or "").lower() == "isolation" for item in constraints if isinstance(item, dict)):
+        return []
+    plan = isolation_plan(constraints, compiled.components, getattr(compiled.ir, "ground_bridges", None))
+    messages = [
+        ValidationMessage(
+            category="electrical", code=row["code"], level="error", subject=row["subject"], message=row["message"],
+            suggestion="Correct the isolation record or the nets it refers to; the rule is not enforced as written.",
+        )
+        for row in plan["errors"]
+    ]
+    messages.extend(
+        ValidationMessage(
+            category="electrical", code=row["code"], level="warning", subject=row["subject"], message=row["message"],
+            suggestion="Connect the net to a part with a ground pin, or review its copper against the barrier by hand.",
+        )
+        for row in plan["warnings"]
+    )
+    for pair in plan["pairs"]:
+        distances = f"clearance {pair['clearance_mm']:g} mm"
+        if "creepage_mm" in pair:
+            distances += f", creepage {pair['creepage_mm']:g} mm"
+        messages.append(ValidationMessage(
+            category="electrical", code="isolation-declared", level="info", subject=" / ".join(pair["domains"]),
+            message=(
+                f"Ground domains {pair['domains'][0]} and {pair['domains'][1]} must be kept apart: {distances} "
+                f"(authored: {pair['reason']}). KiCad DRC checks copper against these numbers after placement "
+                "and routing; the tool supplies no default distance and claims no standard compliance."
+            ),
+            suggestion="Confirm the distances against the insulation requirement of the product.",
+        ))
+    return messages
+
+
 def _validate_ground_domains(compiled: CompiledDesign) -> list[ValidationMessage]:
     """Reject parts that join two ground domains unless the spec says so.
 
@@ -2093,6 +2136,7 @@ def validate_design(
 
     categories["electrical"].extend(_validate_external_pullups(compiled))
     categories["electrical"].extend(_validate_ground_domains(compiled))
+    categories["electrical"].extend(_validate_isolation(compiled))
     validator_results = list(
         run_validation_checks(compiled.components, external_pullup_nets=external_pullup_nets(compiled.ir))
     )

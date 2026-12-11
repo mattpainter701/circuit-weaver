@@ -154,6 +154,7 @@ def _layout_review(placements: dict[str, dict], components: list[ComponentDef], 
         components, ground_bridges,
         positions={ref: (row.get("courtyard_center_x_mm", row["x"]), row.get("courtyard_center_y_mm", row["y"]))
                    for ref, row in placements.items()},
+        pcb_constraints=constraints,
     )
     if domain_finding:
         warnings.append(domain_finding["message"])
@@ -605,6 +606,14 @@ def _place_pcb_once(
             blockers = [f for f in drc.findings if f.severity == "blocker" and f.rule_id != "CW-DRC-002"]
             if drc.status != "ok" or blockers:
                 failure = {"status": "error", "message": "Placed board failed physical DRC", "drc": drc.to_dict()}
+                isolation = [f.message for f in blockers if "rule 'PCBC-ISOLATION-" in f.message]
+                if isolation:
+                    # Say that the authored isolation distance is what failed.
+                    failure["code"] = "isolation-distance-violated"
+                    failure["message"] = (
+                        f"Placed board breaks the design's authored isolation distance in {len(isolation)} "
+                        f"place(s), for example: {isolation[0]}. Move the parts apart or correct the record"
+                    )
                 return {**failure, "placement": result} if tidy_references else failure
             _publish(staged, destination, snapshots, overwrite)
         return {"status": "ok", "output_path": str(destination), "output_kind": "placed_kicad_board",
@@ -730,9 +739,10 @@ def place_pcb(
                     report_silk[key] = None
         if isinstance(report.get("drc"), dict):
             report["drc"].pop("board", None)
-        blocked = report.get("code") == "pad-in-copper-keepout"
+        blocked = report.get("code") in {"pad-in-copper-keepout", "isolation-distance-violated"}
         return {"status": "error",
-                **({"code": report["code"], "copper_keepouts": report.get("copper_keepouts")} if blocked else {}),
+                **({"code": report["code"]} if blocked else {}),
+                **({"copper_keepouts": report["copper_keepouts"]} if "copper_keepouts" in report and blocked else {}),
                 "message": (str(report.get("message")) + "; output was not published" if blocked else
                             "No candidate passed physical DRC and native reference-label checks; "
                             "output was not published"),
@@ -919,7 +929,14 @@ def import_routing_session(
                         staged = repaired
                         zone_refill = changed["zone_refill"]
             if not drc.passed:
-                return {"status": "error", "message": "Imported routing failed KiCad DRC; board was not published",
+                isolation = [f.message for f in drc.findings
+                             if f.severity == "blocker" and "rule 'PCBC-ISOLATION-" in f.message]
+                return {"status": "error",
+                        "message": (
+                            f"Routed board breaks the design's authored isolation distance in {len(isolation)} "
+                            f"place(s), for example: {isolation[0]}; board was not published"
+                            if isolation else "Imported routing failed KiCad DRC; board was not published"),
+                        **({"code": "isolation-distance-violated"} if isolation else {}),
                         "drc": drc.to_dict(), **({"plane_stitching": stitching} if stitching is not None else {})}
             if drc.board_sha256 != _hash(staged):
                 raise ValueError("Final import DRC does not match the saved board bytes")

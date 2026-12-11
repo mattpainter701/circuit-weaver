@@ -399,6 +399,7 @@ def ground_domain_placement_finding(
     ground_bridges=None,
     *,
     positions: Mapping[str, tuple[float, float]] | None = None,
+    pcb_constraints: Any = None,
 ) -> dict[str, Any] | None:
     """Report ground domains that placement neither separates nor spaces.
 
@@ -424,10 +425,23 @@ def ground_domain_placement_finding(
         more = len(spanning_refs) - _MAX_LISTED_SPANNING_REFS
         message += f" {len(spanning_refs)} part(s) span two or more of them: {shown}"
         message += f" and {more} more." if more > 0 else "."
-    message += (
-        " Automatic placement does not keep ground domains apart and the design declares no clearance"
-        " between them, so parts of different domains can be placed side by side."
-    )
+    # True only when ``kind: isolation`` records cover every remaining pair.
+    declared = False
+    if pcb_constraints:
+        from .pcb_isolation import isolation_covers_every_domain_pair
+
+        declared = isolation_covers_every_domain_pair(pcb_constraints, list(components), ground_bridges)
+    if declared:
+        message += (
+            " Automatic placement does not keep ground domains apart. The design declares a clearance between"
+            " every pair of them (authored distances), which KiCad DRC checks on the placed and routed board;"
+            " placement itself does not use it."
+        )
+    else:
+        message += (
+            " Automatic placement does not keep ground domains apart and the design declares no clearance"
+            " between them, so parts of different domains can be placed side by side."
+        )
     finding: dict[str, Any] = {
         "code": GROUND_DOMAIN_PLACEMENT_CODE,
         "level": "warning",
@@ -444,7 +458,7 @@ def ground_domain_placement_finding(
         "spanning_parts": [dict(item) for item in partition["spanning"]],
         "unassigned_refs": list(partition["unassigned"]),
         "placement_separates_domains": False,
-        "inter_domain_clearance_declared": False,
+        "inter_domain_clearance_declared": declared,
     }
     if positions is not None:
         finding["placed_extents"] = _placed_domain_extents(domains, positions)
@@ -468,7 +482,10 @@ def ground_domain_placement_issues(compiled_ir: "DesignIR", components) -> list[
     """
     from .validator import ValidationIssue  # local import avoids cycle
 
-    finding = ground_domain_placement_finding(components, getattr(compiled_ir, "ground_bridges", None))
+    finding = ground_domain_placement_finding(
+        components, getattr(compiled_ir, "ground_bridges", None),
+        pcb_constraints=getattr(compiled_ir, "pcb_constraints", None),
+    )
     if finding is None:
         return []
     return [

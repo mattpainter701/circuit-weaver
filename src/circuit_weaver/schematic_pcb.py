@@ -655,20 +655,88 @@ def _authored_board_rules(
                 f"Copper keep-out '{area['id']}' reaches outside the {float(width_mm):g} x {float(height_mm):g} mm "
                 "board outline"
             )
-    if not keepouts:
+    from .pcb_isolation import isolation_plan, isolation_records
+
+    isolation = None
+    if isolation_records(ir.pcb_constraints):
+        from .design_loader import compile_design_ir
+
+        compiled = compile_design_ir(design_spec, enrich_parts=False)
+        plan = isolation_plan(compiled.ir.pcb_constraints, compiled.components, compiled.ir.ground_bridges)
+        if plan["errors"]:
+            raise ValueError(
+                "Isolation records cannot be enforced: "
+                + "; ".join(f"{row['code']}: {row['message']}" for row in plan["errors"])
+            )
+        isolation = {"ir": compiled.ir, "components": compiled.components}
+    if not keepouts and isolation is None:
         return None
-    return {"keepouts": keepouts}
+    return {"keepouts": keepouts, "isolation": isolation}
+
+
+_GENERATED_RULES_MARKER = "# circuit-weaver-isolation-rules"
+
+
+def _is_generated_rules_file(path: Path) -> bool:
+    try:
+        return _GENERATED_RULES_MARKER in path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return False
+
+
+def _write_isolation_rules(isolation: dict[str, Any], rules_file: Path, model: dict[str, Any]) -> dict[str, Any]:
+    """Render the design's isolation rules beside the staged board, failing closed."""
+    from .pcb_constraints import compile_isolation_constraints, render_kicad_dru_report
+    from .pcb_isolation import probe_isolation_rules
+
+    if rules_file.exists():
+        raise RuntimeError(
+            "The source project already has a design-rules file; the design's isolation rules are not merged "
+            "into authored rules. Remove one of the two."
+        )
+    net_refs: dict[str, set[str]] = {}
+    for component in model["components"]:
+        for net in component.get("nets", {}).values():
+            if net:
+                net_refs.setdefault(str(net), set()).add(str(component["reference"]))
+    compilation, report = compile_isolation_constraints(
+        isolation["ir"], isolation["components"], board_nets=model["nets"], net_refs=net_refs,
+    )
+    rendered = render_kicad_dru_report(compilation)
+    report["requested_ids"] = rendered["requested_ids"]
+    report["emitted_ids"] = rendered["emitted_ids"]
+    report["unemitted"] = rendered["unemitted"]
+    if rendered["unemitted"]:
+        detail = "; ".join(f"{row['id']}: {row['reason']}" for row in rendered["unemitted"])
+        raise RuntimeError(f"Isolation rule(s) could not be written as KiCad rules and are not enforced: {detail}")
+    rules_file.write_text(str(rendered["text"]), encoding="utf-8")
+    probe = probe_isolation_rules(str(rendered["text"]), [
+        {"id": item.id, "nets": [item.params["nets"][0], item.params["other_nets"][0]],
+         "creepage": "creepage" in item.params}
+        for item in compilation.constraints
+    ])
+    report["kicad_probe"] = probe
+    if probe["status"] != "active":
+        rules_file.unlink()
+        reason = probe.get("reason") or ", ".join(
+            f"{row['id']} ({'/'.join(row['not_reported'])} not reported)" for row in probe["inactive"]
+        )
+        raise RuntimeError(f"KiCad does not apply the written isolation rules; nothing was published: {reason}")
+    report["status"] = "written"
+    report["rules_file"] = rules_file.name
+    return report
 
 
 def _write_authored_board_rules(
     authored: dict[str, Any], staged_board: Path, staging: Path, python: str, project: Path,
-    timeout: int, protected_settings: dict[Path, str],
+    timeout: int, protected_settings: dict[Path, str], model: dict[str, Any],
 ) -> dict[str, Any]:
-    """Write authored keep-out areas into the staged board and report them.
+    """Write authored keep-out areas and isolation rules for the staged board.
 
     Runs after the footprint-level DRC of the seed layout. Seed positions are
-    not a placement, so a part sitting in an area at this stage is counted,
-    not rejected; ``place`` and ``route`` reject it on the placed board.
+    not a placement, so copper that breaks these rules at this stage is
+    counted, not rejected; ``place`` and ``route`` reject it on the placed
+    and routed board, where DRC reads the same rules file.
     """
     from .kicad_bridge import run_kicad
 
@@ -715,6 +783,11 @@ def _write_authored_board_rules(
                 "a pad inside an area that excludes tracks or pads is rejected after placement."
             ),
         }
+    if authored.get("isolation") is not None:
+        report["isolation_rules"] = _write_isolation_rules(
+            authored["isolation"], staged_board.with_suffix(".kicad_dru"), model,
+        )
+        allowed_types.update({"clearance", "creepage"})
     drc = run_drc(staged_board, evidence_ledger=EvidenceLedger(), project_context=project)
     raw = drc.raw_report if isinstance(drc.raw_report, dict) else {}
     rows = [row for row in raw.get("violations", []) if isinstance(row, dict)]
@@ -826,6 +899,12 @@ def schematic_to_pcb(
                     else None
                 )
                 destination_hash = hashlib.sha256(destination_settings.read_bytes()).hexdigest()
+                if (suffix == ".kicad_dru" and source_hash is None and authored is not None
+                        and authored.get("isolation") is not None
+                        and _is_generated_rules_file(destination_settings)):
+                    # A rules file this command generated earlier is replaced
+                    # by the rules of the current design, never kept or merged.
+                    continue
                 if source_hash is None or source_hash != destination_hash:
                     raise ValueError(
                         "Output has unrelated project settings; choose a fresh output name: "
@@ -939,7 +1018,7 @@ def schematic_to_pcb(
             authored_report = None
             if authored is not None:
                 authored_report = _write_authored_board_rules(
-                    authored, staged_board, staging, python, project, worker_timeout, restored_settings,
+                    authored, staged_board, staging, python, project, worker_timeout, restored_settings, model,
                 )
             _check_snapshot(source_snapshot)
             _check_snapshot(source_settings_snapshot)
