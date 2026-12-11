@@ -85,9 +85,8 @@ def test_malformed_copper_keepouts_are_rejected_when_the_spec_is_normalized(chan
 
 
 def test_two_copper_keepouts_may_not_share_an_id():
-    ir = normalize_design_spec(_spec(BARRIER, {**BARRIER, "x_mm": 30}))
     with pytest.raises(ValueError, match="share the id 'barrier'"):
-        copper_keepouts(ir.pcb_constraints)
+        normalize_design_spec(_spec(BARRIER, {**BARRIER, "x_mm": 30}))
 
 
 def test_build_rejects_a_keepout_outside_the_board_and_ignores_specs_without_copper_keepouts():

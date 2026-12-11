@@ -1561,6 +1561,8 @@ def execute(request):
     preserved_zone_definitions = None
     expected_rule_areas = None
     added_rule_areas = None
+    copper_pours = None
+    pour_rule_areas = None
     if operation == "inspect":
         return {"status": "ok", **_inspect(board, pcbnew,
                                              include_route_geometry=bool(request.get("include_route_geometry")))}
@@ -1686,6 +1688,32 @@ def execute(request):
         ground_plane["tracks_preserved"] = True
         ground_plane["original_footprints_and_text_preserved"] = True
         ground_plane["original_board_geometry_preserved"] = True
+    elif operation == "add_copper_pours":
+        from _native_ground_plane import apply_regions as apply_copper_pours
+
+        plan = request.get("plan")
+        if not isinstance(plan, dict) or not isinstance(request.get("regions"), list):
+            raise ValueError("Copper-pour operation requires a validated plan and authored regions")
+        original_copper = _copper_state(board)
+        original_layout = _fixed_layout_state(board)
+        original_board_geometry = _ground_plane_source_geometry_state(board, pcbnew)
+        pour_rule_areas = _rule_area_module().describe(board, pcbnew)
+        copper_pours = apply_copper_pours(
+            board, pcbnew, regions=request["regions"],
+            options={key: plan[key] for key in (
+                "edge_clearance_mm", "clearance_mm", "min_thickness_mm", "thermal_gap_mm",
+                "thermal_spoke_width_mm",
+            )},
+            protected_connections=plan["protected_connections"],
+            pre_route=request.get("pre_route", False),
+        )
+        if not isinstance(copper_pours, dict) or copper_pours.get("status") != "ok":
+            raise ValueError("Native copper-pour operation did not return a successful report")
+        if (_identity(board) != identity or original_layout != _fixed_layout_state(board)
+                or original_board_geometry != _ground_plane_source_geometry_state(board, pcbnew)
+                or original_copper != _copper_state(board)
+                or pour_rule_areas != _rule_area_module().describe(board, pcbnew)):
+            raise ValueError("Copper-pour operation changed tracks, vias, footprints, keep-out areas or geometry")
     elif operation == "cleanup_plane_traces":
         from _native_plane_cleanup import apply as cleanup_covered_plane_traces
 
@@ -2316,6 +2344,27 @@ def execute(request):
     if added_rule_areas is not None:
         result["added_rule_areas"] = added_rule_areas
         result["saved_rule_areas_verified"] = True
+    if copper_pours is not None:
+        from _native_ground_plane import verify_regions as verify_copper_pours_after_reload
+
+        if (_copper_state(board) != _copper_state(reloaded) or original_copper != _copper_state(reloaded)
+                or original_layout != _fixed_layout_state(reloaded) or _identity(reloaded) != identity
+                or original_board_geometry != _ground_plane_source_geometry_state(reloaded, pcbnew)
+                or pour_rule_areas != _rule_area_module().describe(reloaded, pcbnew)):
+            raise ValueError("Saved copper-pour board changed tracks, vias, footprints, keep-out areas or geometry")
+        verification = verify_copper_pours_after_reload(
+            reloaded, pcbnew, copper_pours,
+            protected_connections=request["plan"]["protected_connections"],
+            pre_route=request.get("pre_route", False),
+        )
+        if not isinstance(verification, dict) or verification.get("status") != "ok":
+            raise ValueError("Saved copper-pour board failed fill geometry or connectivity verification")
+        copper_pours.update(verification)
+        copper_pours["tracks_preserved"] = True
+        copper_pours["original_footprints_and_text_preserved"] = True
+        copper_pours["original_board_geometry_preserved"] = True
+        copper_pours["keepout_areas_preserved"] = True
+        result["copper_pours"] = copper_pours
     if plane_stitching is not None:
         result["plane_stitching"] = plane_stitching
     if tidy_summary is not None:

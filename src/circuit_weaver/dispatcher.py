@@ -934,6 +934,37 @@ def _validate_decoupling_packages(compiled: CompiledDesign) -> list[ValidationMe
     return messages
 
 
+def _validate_copper_pours(compiled: CompiledDesign) -> list[ValidationMessage]:
+    """Check ``kind: copper_pour`` regions: known nets, no overlap, no reach into a keep-out."""
+    from .pcb_keepouts import copper_keepouts, copper_pours, pour_conflicts
+
+    constraints = list(getattr(compiled.ir, "pcb_constraints", None) or [])
+    pours = copper_pours(constraints)
+    if not pours:
+        return []
+    used = {
+        str(net) for comp in compiled.components
+        for net in (*comp.pin_nets.values(), *comp.power_pins.values()) if net
+    }
+    messages = [
+        ValidationMessage(
+            category="electrical", code="copper-pour-unknown-net", level="error", subject=pour["id"],
+            message=f"Copper pour '{pour['id']}' names net {pour['net']}, which no component in the design uses",
+            suggestion="Fix the net name or remove the copper_pour record.",
+        )
+        for pour in pours if pour["net"] not in used
+    ]
+    messages.extend(
+        ValidationMessage(
+            category="electrical", code="copper-pour-conflict", level="error", subject="pcb_constraints",
+            message=problem[0].upper() + problem[1:],
+            suggestion="Shrink or move the region; pours of different nets and keep-out areas may not overlap.",
+        )
+        for problem in pour_conflicts(pours, copper_keepouts(constraints))
+    )
+    return messages
+
+
 def _validate_isolation(compiled: CompiledDesign) -> list[ValidationMessage]:
     """Check ``kind: isolation`` records against the design's ground domains.
 
@@ -2137,6 +2168,7 @@ def validate_design(
     categories["electrical"].extend(_validate_external_pullups(compiled))
     categories["electrical"].extend(_validate_ground_domains(compiled))
     categories["electrical"].extend(_validate_isolation(compiled))
+    categories["electrical"].extend(_validate_copper_pours(compiled))
     validator_results = list(
         run_validation_checks(compiled.components, external_pullup_nets=external_pullup_nets(compiled.ir))
     )
@@ -4770,6 +4802,14 @@ def main() -> None:
         "--plan", required=True, help="Strict JSON plan with net, layers, clearances and protected paths"
     )
     plane_p.add_argument("--overwrite", action="store_true")
+    plane_p.add_argument(
+        "--design",
+        help="Matching design YAML/JSON; its copper_pour records pour each named net inside its own region",
+    )
+    plane_p.add_argument(
+        "--pre-route", action="store_true",
+        help="With --design: pour before routing; open connections are allowed, every other DRC error is not",
+    )
     plane_p.add_argument("--kicad-python-path", help="Python interpreter with KiCad pcbnew installed")
 
     plane_cleanup_p = subparsers.add_parser(
@@ -6252,6 +6292,26 @@ def _main_dispatch(args, log_workflow_step):  # noqa: C901  # large CLI dispatch
         from .pcb_ground_plane import add_ground_plane, load_ground_plane_plan
 
         try:
+            regions, keepouts = [], []
+            if args.design:
+                from .pcb_ground_plane import design_copper_pours
+
+                regions, keepouts = design_copper_pours(_load_spec_file(args.design))
+            if regions:
+                # The design's copper_pour records name a net and layers per
+                # region; the plan then carries fill settings only.
+                from .pcb_ground_plane import add_copper_pours, load_copper_pour_plan
+
+                plan = load_copper_pour_plan(args.plan)
+                result = _run_with_stderr_capture(lambda: add_copper_pours(
+                    args.kicad_pcb, args.output, plan, regions, keepouts=keepouts,
+                    overwrite=args.overwrite, kicad_python_path=args.kicad_python_path,
+                    pre_route=args.pre_route,
+                ))
+                _print_json(result)
+                raise SystemExit(0 if result["status"] == "ok" else 1)
+            if args.pre_route:
+                raise ValueError("--pre-route applies to authored copper_pour regions (--design)")
             plan = load_ground_plane_plan(args.plan)
             result = _run_with_stderr_capture(lambda: add_ground_plane(
                 args.kicad_pcb, args.output, plan,
