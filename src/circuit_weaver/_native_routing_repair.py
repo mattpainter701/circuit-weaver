@@ -1098,8 +1098,11 @@ def repair_one(board, pcbnew, drc_report, *, pair_index=0, max_expanded_states=1
     except ImportError:  # package-level pure tests; KiCad worker uses same-folder import
         from ._native_board_rules import native_edge_clearance
 
-    if list(board.Zones()):
-        raise ValueError("same-net repair requires a board without zones")
+    # Copper zones would have to be refilled around new copper, which this helper does not
+    # model. Keep-out rule areas carry no copper: a candidate link that enters one is
+    # rejected by the fresh native DRC every candidate must pass, so they are allowed.
+    if any(not zone.GetIsRuleArea() for zone in board.Zones()):
+        raise ValueError("same-net repair requires a board without copper zones")
     if not isinstance(search_mode, str) or search_mode not in {"standard", "bidirectional"}:
         raise ValueError("repair search mode is invalid")
     if not isinstance(connected_endpoints, bool):

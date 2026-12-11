@@ -432,7 +432,7 @@ requested timeout occurred.
 Private candidate reports and current progress remain available when the bounded
 search cannot finish; they do not constitute completion or manufacturing approval.
 
-The initial implementation supports rectangular repair inputs without zones.
+The initial implementation supports rectangular repair inputs without copper zones. Keep-out rule areas are allowed: a repair link that enters one fails the fresh DRC every candidate must pass.
 For a workflow-authored plane, use these saved options with `plan_workflow`,
 `run_workflow` or the existing MCP `options_json` argument:
 
