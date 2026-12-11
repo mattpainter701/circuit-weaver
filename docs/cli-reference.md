@@ -481,9 +481,17 @@ local library footprints, exact symbol pin/pad numbering, and native KiCad.
 ```bash
 circuit-weaver build-pcb <root.kicad_sch> --output <prototype.kicad_pcb> \
   [--width 80] [--height 60] [--copper-layers 2|4] \
-  [--clearance 0.127] [--minimum-drill 0.2] \
+  [--clearance 0.127] [--minimum-drill 0.2] [--design <design.yaml>] \
   [--overwrite] [--kicad-python-path <python>]
 ```
+
+`--design` names the matching design. Its copper keep-out areas are written to
+the board as KiCad rule areas and its isolation records as KiCad rules in
+`<prototype>.kicad_dru`; the report lists both under `validation.copper_keepouts`
+and `validation.isolation_rules`
+([PCB constraints](design-ir-schema.md#pcb-constraints)). A design without such
+records, or no `--design`, gives the same board and sidecars as before. The
+workflow `build` stage passes the project's design.
 
 `--copper-layers` defaults to 2. Use `4` for an ordered copper layer set of
 `F.Cu`, `In1.Cu`, `In2.Cu`, `B.Cu`; `2` uses `F.Cu` and `B.Cu`. The report
@@ -622,6 +630,31 @@ Input and final native DRC, fill connectivity, exact original geometry, referenc
 checks and unchanged board/project/rule snapshots gate atomic publication.
 Use a separate output board; `--overwrite` permits replacement only after all
 checks pass. `--kicad-python-path` overrides native interpreter discovery.
+
+### Pours limited to a region
+
+```bash
+circuit-weaver plane-pcb routed.kicad_pcb -o poured.kicad_pcb --plan fill.json --design design.yaml [--pre-route]
+```
+
+With `--design`, each `kind: copper_pour` record of the design is poured: its
+net, inside its rectangle, on its layers
+([copper pours in a region](design-ir-schema.md#copper-pours-in-a-region-kind-copper_pour)).
+Several regions, of several nets, are poured in one run, so each isolated
+section can have its own ground pour. The plan then holds the fill settings and
+protected pairs only, without `net` and `layers`:
+
+```json
+{"edge_clearance_mm":0.5,"clearance_mm":0.25,"min_thickness_mm":0.2,"thermal_gap_mm":0.25,"thermal_spoke_width_mm":0.3,"protected_connections":[]}
+```
+
+The command refuses regions that overlap on a shared layer, a region that
+reaches into a keep-out area excluding `copper_pour`, a region outside the
+outline, and a pour that nothing of its net connects to. Keep-out areas on the
+board are kept; other existing zones are refused. `--pre-route` pours an
+unrouted board: open connections are allowed, every other DRC error is not. The
+report lists each region with its filled area per layer under `copper_pours`.
+A design without `copper_pour` records leaves the command as described above.
 
 ## plane-cleanup-pcb
 

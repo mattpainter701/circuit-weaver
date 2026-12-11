@@ -28,7 +28,7 @@ Three validation categories are **hard-gated** at generation time — `generate_
 
 The category also carries one **warning**, which never blocks generation or placement:
 
-- `ground-domains-not-separated` — the design has more than one [ground domain](#ground-domains) after `ground_bridges` merging. Automatic placement does not keep ground domains apart and the design cannot yet declare a clearance between them, so parts of different domains can be placed side by side. See [ground domains in placement](#ground-domains-in-placement).
+- `ground-domains-not-separated` — the design has more than one [ground domain](#ground-domains) after `ground_bridges` merging. Automatic placement does not keep ground domains apart, so parts of different domains can be placed side by side. The message says whether the design declares a clearance between every pair of domains ([isolation between domains](#isolation-between-domains)). See [ground domains in placement](#ground-domains-in-placement).
 
 `--no-require-valid` still bypasses **soft** electrical warnings: crystal-load tolerance, rc/lc-filter cutoff hints, cap-voltage derating hints, power-budget definition gaps, thermal margin warnings, signal-integrity termination hints.
 
@@ -107,7 +107,7 @@ Automatic decoupling uses the same rule: each capacitor returns to the ground pi
 
 **What it checks:** Whether the design still has more than one ground domain once `ground_bridges` are merged. A part belongs to the domain of its own ground pins. A part without a ground pin takes the domain its other nets return to. A part wired to two or more domains (an isolator, an isolated converter) spans them.
 
-**Sub-code:** `ground-domains-not-separated` — **warning**, category `placement_readiness`. The message lists the domains and the parts that span them. It states that placement did not keep the domains apart and that no clearance between them is declared. It is reported in three places:
+**Sub-code:** `ground-domains-not-separated` — **warning**, category `placement_readiness`. The message lists the domains and the parts that span them. It states that placement did not keep the domains apart, and either that no clearance between them is declared or, when `kind: isolation` records cover every pair of domains, that a clearance is declared and checked by KiCad DRC (`inter_domain_clearance_declared`). The warning stays in both cases: placement does not use the declared distance. It is reported in three places:
 
 | Where | Field |
 |-|-|
@@ -119,7 +119,41 @@ Automatic decoupling uses the same rule: each capacitor returns to the ground pi
 
 A single-domain design gets no finding and none of these fields, apart from an empty `warnings` list in `placement_readiness.json`. Because it is a warning, `validate --strict` fails on a multi-domain design.
 
-**Fix:** Review the board by hand: group each domain, put the spanning parts on the boundary, and enforce the required clearance and creepage in the KiCad design rules. If the grounds are joined on purpose, declare them under `ground_bridges`. Field connectors can be pinned to an edge with a `placement` constraint ([place-pcb](cli-reference.md#place-pcb)). Domain-aware placement and a declared clearance are proposed in [ground-domain placement](proposals/placement-ground-domains.md).
+**Fix:** Place each domain on purpose with `placement` constraints, put the spanning parts on the boundary, and declare the required distance with a `kind: isolation` record and the barrier with a copper `kind: keepout` ([design IR schema](design-ir-schema.md#pcb-constraints)). If the grounds are joined on purpose, declare them under `ground_bridges`. Field connectors can be pinned to an edge with a `placement` constraint ([place-pcb](cli-reference.md#place-pcb)). Domain-aware automatic placement is proposed in [ground-domain placement](proposals/placement-ground-domains.md).
+
+#### Isolation between domains
+
+**What it checks:** Each `kind: isolation` record in `pcb_constraints` against the design's ground domains. Every net is assigned to a domain: a ground net to its own, any other net to the domain of the parts that use it and have exactly one ground. A net reached only through two-terminal parts takes the domain on their far side when they agree.
+
+**Sub-codes** (category `electrical`):
+- `isolation-declared` — info: a record was accepted. The message gives the two domains, the authored clearance and creepage, and the reason.
+- `isolation-unknown-domain` — error: `domains` names a net that is not a ground net of any part.
+- `isolation-domains-bridged` — error: the two domains are declared one domain by `ground_bridges`.
+- `isolation-no-domains` — error: a record without `domains` applies to every pair of domains, and the design has fewer than two.
+- `isolation-duplicate-pair` — error: two records cover the same pair of domains.
+- `isolation-net-spans-domains` — error: a net is used by single-ground parts of both domains. A net cannot be on both sides of a barrier.
+- `isolation-net-unassigned` — warning: nets with no ground-domain evidence, which the rules do not cover. The message lists them.
+
+A record without `clearance_mm` or `reason`, with a non-positive distance, with `creepage_mm` below `clearance_mm`, or with unknown keys is rejected earlier, when the spec is normalized.
+
+The distances are authored. Circuit Weaver supplies no default and claims no compliance with any safety standard; KiCad DRC measures copper against the authored numbers on the placed and routed board.
+
+**On the board.** The workflow `build` stage (`build-pcb --design`) writes one KiCad rule per covered pair into `<board>.kicad_dru` and reports it under `validation.isolation_rules`. KiCad ignores a rules file it cannot parse without any error, so `build` first proves each rule on a probe board (`kicad_probe`) and publishes nothing when KiCad does not report it. `place` and `route` fail with `isolation-distance-violated` when copper of the two domains is closer than declared.
+
+**Fix:** Correct the domain nets or the record. For `isolation-net-spans-domains`, find the part that connects a net of one side to the other side.
+
+#### Copper keep-outs and pours
+
+**What it checks:** `kind: keepout` records that exclude copper and `kind: copper_pour` regions.
+
+**Sub-codes:**
+- `copper-pour-unknown-net` — error (`electrical`): a region names a net no part uses.
+- `copper-pour-conflict` — error (`electrical`): two regions overlap on a shared layer, or a region reaches into a keep-out that excludes `copper_pour`.
+- `pad-in-copper-keepout` — returned by `place-pcb`, `autoroute` and the workflow `place` and `route` stages, before any routing: a pad lies inside an area that excludes `tracks` or `pads`. The message names each part, pad, area and layer. A courtyard over the area is not a finding.
+
+Malformed records (unknown `excludes` value or layer, no rectangle, no `reason` on a copper keep-out, a repeated `id`) are rejected when the spec is normalized. `build` rejects a keep-out that reaches outside the board outline.
+
+**Fix:** Move the part or the area. A part may straddle an area that excludes copper only, with its pads on either side.
 
 ---
 

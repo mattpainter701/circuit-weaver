@@ -196,6 +196,70 @@ pcb_constraints:
     constraint: "minimum 0.5mm trace width"
 ```
 
+Records with `kind` are machine-read. `kind: placement` fixes the board outline, a part's position, edge or neighbour. The three kinds below describe copper. Their coordinates are millimetres from the top-left corner of the board outline, the frame `kind: placement` uses.
+
+### Keep-out areas (`kind: keepout`)
+
+```yaml
+pcb_constraints:
+  - kind: keepout
+    id: barrier                     # names the area on the board
+    x_mm: 23.75                     # or x1/y1/x2/y2 corners
+    y_mm: 0
+    width_mm: 2.5
+    height_mm: 30
+    excludes: [tracks, vias, copper_pour]   # default: [footprints]
+    layers: [F.Cu, B.Cu]            # optional; default: every copper layer
+    reason: "Barrier between the logic and isolated sections"
+```
+
+| Field | Meaning |
+|-|-|
+| `excludes` | Any of `footprints`, `tracks`, `vias`, `copper_pour`, `pads`. Omitted, the area excludes `footprints` only, as before this field existed. |
+| `layers` | Copper layers the area applies to, by KiCad name. Only with a copper exclusion. |
+| `reason` | Required when copper is excluded. |
+| `id` | Letters, digits, `_`, `-`, `.`; unique among copper keep-outs. Defaults to `target`, else `keepout_<n>`. |
+
+- `footprints` keeps parts out during placement. An area without it does not: a part may straddle it with its pads on either side.
+- Any of `tracks`, `vias`, `copper_pour`, `pads` makes the area a KiCad rule area named `cw-keepout:<id>` with the matching restrictions. The workflow `build` stage (`build-pcb --design`) writes it after the footprint check, `place` and `route` keep it, and each stage lists it under `copper_keepouts` in its report.
+- KiCad's Specctra export carries the area to the router and KiCad DRC reports copper inside it (`items_not_allowed`).
+- A pad inside an area that excludes `tracks` or `pads` stops `place` and `route` with `pad-in-copper-keepout` ([validation codes](validation-codes.md#copper-keep-outs-and-pours)).
+- Recovery passes that add or repair copper natively after routing (`route_repair_open_connections`, the whole-board `ground_plane` option) refuse a board that carries rule areas.
+
+### Isolation between ground domains (`kind: isolation`)
+
+```yaml
+pcb_constraints:
+  - kind: isolation
+    domains: [GND, GND_ISO]   # one ground net of each domain; omit for every pair of domains
+    clearance_mm: 6.4         # copper to copper between nets of the two domains; required
+    creepage_mm: 8.0          # optional surface distance, not below clearance_mm
+    reason: "Reinforced insulation, 300 V working voltage"   # required
+    evidence_ids: []          # optional
+```
+
+Copper of one domain closer than `clearance_mm` to copper of the other is a KiCad DRC error on the placed and routed board; this covers tracks, vias, pads and pours. The numbers are authored: there is no default, and the tool does not claim that a board meets a safety standard. Validation and the build fail closed on a record that could not be enforced ([validation codes](validation-codes.md#isolation-between-domains)).
+
+`build` writes one rule per covered pair to `<board>.kicad_dru`, which each later stage copies beside its board. A rule lists the nets of both sides by name in its condition, so no net class or project setting changes. A source project that already has a design-rules file is refused; the two are not merged.
+
+### Copper pours in a region (`kind: copper_pour`)
+
+```yaml
+pcb_constraints:
+  - kind: copper_pour
+    id: iso_gnd
+    net: GND_ISO
+    layers: [F.Cu]
+    x_mm: 26.25
+    y_mm: 0
+    width_mm: 23.75
+    height_mm: 30
+```
+
+`plane-pcb --design design.yaml` pours every region in one run, each net inside its own rectangle on its own layers, as zones named `cw-pour:<id>`. The `--plan` file then holds the fill settings and `protected_connections` only. Without `--design`, or when the design has no `copper_pour` record, `plane-pcb` pours the plan's single net over the whole board as before.
+
+Refused, before the board is changed: regions that overlap on a shared layer, a region that reaches into a keep-out excluding `copper_pour`, a region outside the outline, a net the board does not have, and a pour that nothing of its net connects to on a layer. The rules file that travels with the board applies to pours as well: KiCad's zone filler keeps a pour back from copper of another domain by the distance an `isolation` record declares, and the poured board is published only after it passes KiCad DRC with those rules.
+
 ## Project-Local Parts (`components_db`)
 
 Parts the shipped catalog does not cover live in a JSON registry owned by the
