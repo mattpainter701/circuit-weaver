@@ -541,8 +541,9 @@ def _place_pcb_once(
         placement_config = PlacementConfig(board_width_mm=bounds["width"], board_height_mm=bounds["height"],
                                            iterations=iterations, seed=seed)
         gap_searches = []
-        result = optimize_placement(components, config=placement_config, constraints=constraints,
-                                    ground_bridges=ground_bridges)
+        # Bridges matter only to placement regions; omitted when the design declares none.
+        bridge_kwargs = {"ground_bridges": ground_bridges} if ground_bridges else {}
+        result = optimize_placement(components, config=placement_config, constraints=constraints, **bridge_kwargs)
         if tidy_references:
             gap_searches.append({"min_component_gap_mm": effective_gap, "iterations": iterations, "seed": seed,
                                  "review_required": bool(result.get("quality", {}).get("review_required")),
@@ -559,7 +560,7 @@ def _place_pcb_once(
             constraints.append({"kind": "placement", "target": "board",
                                 "min_component_gap_mm": effective_gap})
             fallback_result = optimize_placement(components, config=placement_config, constraints=constraints,
-                                                 ground_bridges=ground_bridges)
+                                                 **bridge_kwargs)
             gap_searches.append({"min_component_gap_mm": effective_gap, "iterations": iterations, "seed": seed,
                                  "review_required": bool(fallback_result.get("quality", {}).get("review_required")),
                                  "reason": "native_floor_optimizer_review_required"})

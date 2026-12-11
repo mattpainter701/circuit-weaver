@@ -568,4 +568,5 @@ def test_native_place_reports_a_region_that_cannot_be_honoured(monkeypatch, tmp_
     result = pcb_layout.place_pcb(source, tmp_path / "placed.kicad_pcb", iterations=10)
     assert result["status"] == "error" and result["code"] == "placement-region-blocked"
     assert "Placement region 'iso' is too small" in result["message"]
-    assert calls["ground_bridges"] == []
+    # No bridges declared: the keyword is left out, so older optimizer doubles keep working.
+    assert calls["ground_bridges"] is None

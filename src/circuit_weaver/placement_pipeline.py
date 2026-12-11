@@ -451,7 +451,8 @@ def _generate_placement_review_staged(
             config=config,
             specs_dir=specs_dir,
             constraints=constraints,
-            ground_bridges=ground_bridges,
+            # Bridges matter only to placement regions; omitted when none are declared.
+            **({"ground_bridges": ground_bridges} if ground_bridges else {}),
         )
     )
     placements = optimizer_result.get("placements")
