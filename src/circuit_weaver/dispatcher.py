@@ -4799,6 +4799,8 @@ def main() -> None:
     build_p.add_argument("--via-diameter", type=float,
                          help="Default netclass via diameter in mm for a new prototype project")
     build_p.add_argument("--via-drill", type=float, help="Default netclass via drill in mm for a new prototype project")
+    build_p.add_argument("--net-classes-json",
+                         help="JSON list of named net classes: name, patterns, track_width_mm, ... for a new project")
     build_p.add_argument("--hole-clearance", type=float,
                          help="Minimum hole clearance in mm for a new prototype project")
     build_p.add_argument("--minimum-drill", type=float, help="Explicit minimum drill in mm for a new prototype project")
@@ -6255,6 +6257,7 @@ def _main_dispatch(args, log_workflow_step):  # noqa: C901  # large CLI dispatch
             clearance_mm=args.clearance, minimum_drill_mm=args.minimum_drill,
             track_width_mm=getattr(args, "track_width", None), via_diameter_mm=getattr(args, "via_diameter", None),
             via_drill_mm=getattr(args, "via_drill", None), hole_clearance_mm=getattr(args, "hole_clearance", None),
+            net_classes=json.loads(args.net_classes_json) if getattr(args, "net_classes_json", None) else None,
             overwrite=args.overwrite, kicad_python_path=args.kicad_python_path,
             project_root=args.project_root,
             **({"design_spec": _load_spec_file(args.design)} if args.design else {}),

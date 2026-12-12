@@ -583,6 +583,7 @@ def _check_snapshot(snapshot: dict[Path, str | None]) -> None:
 def _restore_authored_project_settings(
     board: Path, payloads: dict[str, bytes | None], *, clearance_mm=None, minimum_drill_mm=None,
     netclass: dict[str, float] | None = None,
+    net_classes: list[dict[str, Any]] | None = None,
 ) -> dict[Path, str]:
     """Undo native SaveBoard defaults without discarding explicit prototype assumptions."""
     restored = {}
@@ -620,6 +621,19 @@ def _restore_authored_project_settings(
                 for name, value in netclass.items():
                     if name in native_keys and defaults[0].get(native_keys[name]) != value:
                         raise ValueError(f"Native project did not retain the requested default {name}")
+                for priority, named in enumerate(net_classes or []):
+                    # Named classes copy the default class and override what the author gave;
+                    # KiCad assigns nets to them by the patterns (first matching class wins).
+                    entry = {**defaults[0], "name": named["name"], "priority": priority}
+                    for name, key in native_keys.items():
+                        if name in named:
+                            entry[key] = named[name]
+                    if "clearance_mm" in named:
+                        entry["clearance"] = named["clearance_mm"]
+                    net_settings["classes"].append(entry)
+                    patterns = net_settings.get("netclass_patterns") or []
+                    patterns.extend({"netclass": named["name"], "pattern": pattern} for pattern in named["patterns"])
+                    net_settings["netclass_patterns"] = patterns
                 settings["net_settings"] = net_settings
             if minimum_drill_mm is not None or netclass:
                 current = settings
@@ -641,6 +655,41 @@ def _restore_authored_project_settings(
         destination.write_bytes(content)
         restored[destination] = hashlib.sha256(content).hexdigest()
     return restored
+
+
+def _validated_net_classes(net_classes: Any) -> list[dict[str, Any]]:
+    """Check authored named netclasses: name, net-name patterns and positive sizes in mm."""
+    if net_classes is None:
+        return []
+    if not isinstance(net_classes, list):
+        raise ValueError("net_classes must be a list")
+    out, names = [], set()
+    for row in net_classes:
+        if not isinstance(row, dict):
+            raise ValueError("each net class must be a mapping")
+        unknown = set(row) - {"name", "patterns", "track_width_mm", "clearance_mm", "via_diameter_mm", "via_drill_mm"}
+        if unknown:
+            raise ValueError(f"net class has unknown keys: {sorted(unknown)}")
+        name = row.get("name")
+        if not isinstance(name, str) or not name.strip() or name == "Default" or name in names:
+            raise ValueError("each net class needs a unique name other than Default")
+        patterns = row.get("patterns")
+        if (not isinstance(patterns, list) or not patterns
+                or not all(isinstance(p, str) and p.strip() for p in patterns)):
+            raise ValueError(f"net class {name} needs a non-empty list of net-name patterns")
+        clean = {"name": name, "patterns": list(patterns)}
+        for key in ("track_width_mm", "clearance_mm", "via_diameter_mm", "via_drill_mm"):
+            if key in row:
+                value = row[key]
+                if (isinstance(value, bool) or not isinstance(value, (int, float))
+                        or not math.isfinite(value) or value <= 0):
+                    raise ValueError(f"net class {name}: {key} must be a finite positive millimeter value")
+                clean[key] = float(value)
+        if "via_drill_mm" in clean and clean["via_drill_mm"] >= clean.get("via_diameter_mm", math.inf):
+            raise ValueError(f"net class {name}: via_drill_mm must be smaller than via_diameter_mm")
+        names.add(name)
+        out.append(clean)
+    return out
 
 
 def _authored_board_rules(
@@ -840,6 +889,7 @@ def schematic_to_pcb(
     via_diameter_mm: float | None = None,
     via_drill_mm: float | None = None,
     hole_clearance_mm: float | None = None,
+    net_classes: list[dict[str, Any]] | None = None,
     kicad_python_path: str | Path | None = None,
     project_root: str | Path | None = None,
     design_spec: dict[str, Any] | None = None,
@@ -882,6 +932,9 @@ def schematic_to_pcb(
         netclass = {name: float(value) for name, value in netclass.items() if value is not None}
         if "via_drill_mm" in netclass and netclass["via_drill_mm"] >= netclass.get("via_diameter_mm", math.inf):
             raise ValueError("via_drill_mm must be smaller than via_diameter_mm")
+        named_classes = _validated_net_classes(net_classes)
+        if named_classes and not netclass:
+            raise ValueError("net_classes need the default netclass options (track_width_mm and friends) as well")
         if target.exists() and not overwrite:
             raise FileExistsError(f"Output already exists; pass overwrite=True to replace it: {target}")
         if minimum_drill_mm is not None and (
@@ -1037,6 +1090,7 @@ def schematic_to_pcb(
             restored_settings = _restore_authored_project_settings(
                 staged_board, source_settings_payloads,
                 clearance_mm=clearance_mm, minimum_drill_mm=minimum_drill_mm, netclass=netclass,
+                net_classes=named_classes,
             )
             drc = run_drc(staged_board, evidence_ledger=EvidenceLedger(), project_context=project)
             _check_snapshot(restored_settings)

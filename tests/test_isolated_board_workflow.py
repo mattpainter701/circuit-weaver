@@ -349,3 +349,44 @@ def test_via_drill_must_be_smaller_than_the_via(tmp_path):
     schematic.write_text("(kicad_sch)", encoding="utf-8")
     result = schematic_to_pcb(schematic, tmp_path / "out.kicad_pcb", via_diameter_mm=0.4, via_drill_mm=0.4)
     assert result["status"] == "error" and "via_drill_mm" in result["message"]
+
+
+@pytest.mark.skip_category("optional-tool")
+def test_named_net_classes_reach_the_project_and_the_router_input(tmp_path, native_tools):
+    # Every track was drawn at the default width, power rails included; a board needs wider
+    # tracks on its supply nets. Named classes assign nets by pattern, and KiCad's Specctra
+    # export carries their width to the router.
+    from circuit_weaver.autoroute import export_dsn
+
+    root = _project(tmp_path / "classes")
+    assert _run(root, ["validate", "generate"])["ok"] is True
+    options = {"clearance_mm": 0.127, "track_width_mm": 0.15, "via_diameter_mm": 0.45, "via_drill_mm": 0.25,
+               "net_classes": [{"name": "Power", "patterns": ["VDD_*"], "track_width_mm": 0.5}]}
+    result = workflow.run_workflow(root, stages=["build"], options=options)
+    assert result["ok"] is True, _stage_error(root)
+    board = workflow._latest_board(root, "place")
+    project = json.loads(board.with_suffix(".kicad_pro").read_text(encoding="utf-8"))
+    power = next(c for c in project["net_settings"]["classes"] if c["name"] == "Power")
+    assert power["track_width"] == 0.5 and power["clearance"] == 0.127
+    assert {"netclass": "Power", "pattern": "VDD_*"} in project["net_settings"]["netclass_patterns"]
+    dsn = tmp_path / "board.dsn"
+    exported = export_dsn(board, dsn)
+    assert exported["status"] == "ok", exported
+    text = dsn.read_text(encoding="utf-8")
+    power_class = re.search(r'\(class "?Power"?(.*?)\(circuit', text, re.S)
+    assert power_class is not None, "Specctra export has no Power class"
+    assert "VDD_3P3" in power_class.group(1) and "GND" not in power_class.group(1).split()
+    assert re.search(r'\(class "?Power"?.*?\(rule\s*\(width 500', text, re.S)
+
+
+@pytest.mark.parametrize("classes", [
+    [{"name": "Default", "patterns": ["X"]}],
+    [{"name": "P", "patterns": []}],
+    [{"name": "P", "patterns": ["X"], "track_width_mm": 0}],
+    [{"name": "P", "patterns": ["X"]}, {"name": "P", "patterns": ["Y"]}],
+    [{"name": "P", "patterns": ["X"], "colour": "red"}],
+])
+def test_named_net_classes_are_checked(classes):
+    with pytest.raises(workflow.WorkflowError) as exc:
+        workflow._normalize_options({"net_classes": classes})
+    assert exc.value.code == "invalid_options"

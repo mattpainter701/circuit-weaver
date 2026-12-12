@@ -493,6 +493,12 @@ def _normalize_options(options: dict[str, Any] | None) -> dict[str, Any]:
                             "ground_plane_after_route=true, and copper_layers=4")
     if "reference_labels" in normalized and normalized["reference_labels"] not in ("silkscreen", "fabrication"):
         raise WorkflowError("invalid_options", "reference_labels must be \"silkscreen\" or \"fabrication\"")
+    if "net_classes" in normalized:
+        from .schematic_pcb import _validated_net_classes
+        try:
+            normalized["net_classes"] = _validated_net_classes(normalized["net_classes"])
+        except ValueError as exc:
+            raise WorkflowError("invalid_options", str(exc)) from exc
     if "place_timeout" in normalized:
         value = normalized["place_timeout"]
         if (isinstance(value, bool) or not isinstance(value, (int, float))
@@ -905,6 +911,7 @@ def _execute_stage(
                 *(["--via-diameter", str(options["via_diameter_mm"])] if "via_diameter_mm" in options else []),
                 *(["--via-drill", str(options["via_drill_mm"])] if "via_drill_mm" in options else []),
                 *(["--hole-clearance", str(options["hole_clearance_mm"])] if "hole_clearance_mm" in options else []),
+                *(["--net-classes-json", json.dumps(options["net_classes"])] if "net_classes" in options else []),
                 # The design's authored board rules (copper keep-outs) are
                 # written where the board's geometry is established.
                 *(["--design", str(_spec_path(root))] if _project_has_spec(root) else []),

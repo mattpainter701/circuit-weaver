@@ -7,6 +7,8 @@
 
 ### Added
 
+- The workflow `build` stage accepts `net_classes` (`build-pcb --net-classes-json`): named net classes assigned by net-name patterns, each with its own track width, clearance and via. Every net was routed at the default width before, power rails included. [Project workflows](docs/project-workflows.md)
+
 - The workflow `build` stage accepts `track_width_mm`, `via_diameter_mm` and `via_drill_mm` (`build-pcb --track-width`, `--via-diameter`, `--via-drill`) for the default netclass of a new prototype board, next to `clearance_mm`. Only the clearance could be set before, so a board with 0.4 mm pitch parts kept 0.2 mm tracks and 0.6 mm vias and could not route out of the pins. [Project workflows](docs/project-workflows.md)
 
 - The workflow `place` stage accepts `reference_labels: fabrication` (`place-pcb --references-on-fab`), which moves every reference designator from silkscreen to the fabrication layer of its side. A dense board whose designators could not all be printed clear of pads and parts was rejected by the label check even when its placement passed DRC. [Project workflows](docs/project-workflows.md)
