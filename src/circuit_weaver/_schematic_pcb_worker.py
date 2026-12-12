@@ -173,6 +173,8 @@ def execute(request):
                    "via_drill_mm": "SetViaDrill"}
         for name, value in netclass.items():
             value = float(value)
+            if name == "hole_clearance_mm":      # a board rule, written to the project file
+                continue
             if name not in setters or not math.isfinite(value) or value <= 0:
                 raise ValueError(f"Unsupported or invalid default netclass value {name}")
             getattr(default_class, setters[name])(pcbnew.FromMM(value))

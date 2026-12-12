@@ -618,16 +618,24 @@ def _restore_authored_project_settings(
                 native_keys = {"track_width_mm": "track_width", "via_diameter_mm": "via_diameter",
                                "via_drill_mm": "via_drill"}
                 for name, value in netclass.items():
-                    if defaults[0].get(native_keys[name]) != value:
+                    if name in native_keys and defaults[0].get(native_keys[name]) != value:
                         raise ValueError(f"Native project did not retain the requested default {name}")
                 settings["net_settings"] = net_settings
-            if minimum_drill_mm is not None:
+            if minimum_drill_mm is not None or netclass:
                 current = settings
                 for key in ("board", "design_settings", "rules"):
                     current = current.setdefault(key, {})
                     if not isinstance(current, dict):
                         raise ValueError("Source KiCad board settings are malformed")
-                current["min_through_hole_diameter"] = float(minimum_drill_mm)
+                # Board minimums must admit the default netclass, or KiCad DRC rejects every
+                # track and via drawn with it (its built-in minimums are larger than these).
+                minimums = {"track_width_mm": "min_track_width", "via_diameter_mm": "min_via_diameter",
+                            "via_drill_mm": "min_through_hole_diameter", "hole_clearance_mm": "min_hole_clearance"}
+                for name, rule in minimums.items():
+                    if name in netclass:
+                        current[rule] = netclass[name]
+                if minimum_drill_mm is not None:
+                    current["min_through_hole_diameter"] = float(minimum_drill_mm)
             if clearance_mm is not None or minimum_drill_mm is not None or netclass:
                 content = (json.dumps(settings, indent=2) + "\n").encode("utf-8")
         destination.write_bytes(content)
@@ -831,6 +839,7 @@ def schematic_to_pcb(
     track_width_mm: float | None = None,
     via_diameter_mm: float | None = None,
     via_drill_mm: float | None = None,
+    hole_clearance_mm: float | None = None,
     kicad_python_path: str | Path | None = None,
     project_root: str | Path | None = None,
     design_spec: dict[str, Any] | None = None,
@@ -865,7 +874,7 @@ def schematic_to_pcb(
         ):
             raise ValueError("Clearance must be a finite positive millimeter value")
         netclass = {"track_width_mm": track_width_mm, "via_diameter_mm": via_diameter_mm,
-                    "via_drill_mm": via_drill_mm}
+                    "via_drill_mm": via_drill_mm, "hole_clearance_mm": hole_clearance_mm}
         for name, value in netclass.items():
             if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float))
                                       or not math.isfinite(float(value)) or value <= 0):

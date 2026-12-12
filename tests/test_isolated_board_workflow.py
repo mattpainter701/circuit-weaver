@@ -318,7 +318,8 @@ def test_build_sets_the_requested_default_track_width_and_via_size(tmp_path, nat
     # 0.6 mm defaults to escape the pins; the workflow could set only the clearance.
     root = _project(tmp_path / "netclass")
     assert _run(root, ["validate", "generate"])["ok"] is True
-    options = {"clearance_mm": 0.127, "track_width_mm": 0.15, "via_diameter_mm": 0.45, "via_drill_mm": 0.25}
+    options = {"clearance_mm": 0.127, "track_width_mm": 0.15, "via_diameter_mm": 0.45, "via_drill_mm": 0.25,
+               "hole_clearance_mm": 0.2}
     result = workflow.run_workflow(root, stages=["build"], options=options)
     assert result["ok"] is True, _stage_error(root)
     board = workflow._latest_board(root, "place")
@@ -326,6 +327,11 @@ def test_build_sets_the_requested_default_track_width_and_via_size(tmp_path, nat
     default = next(c for c in project["net_settings"]["classes"] if c["name"] == "Default")
     assert (default["clearance"], default["track_width"], default["via_diameter"], default["via_drill"]) == (
         0.127, 0.15, 0.45, 0.25)
+    # The board minimums admit that netclass; KiCad's built-in minimums are larger, and its DRC
+    # rejected every track and via drawn with it.
+    rules = project["board"]["design_settings"]["rules"]
+    assert (rules["min_track_width"], rules["min_via_diameter"], rules["min_through_hole_diameter"],
+            rules["min_hole_clearance"]) == (0.15, 0.45, 0.25, 0.2)
 
 
 @pytest.mark.parametrize("options", [{"track_width_mm": 0}, {"via_diameter_mm": -1}, {"via_drill_mm": True},

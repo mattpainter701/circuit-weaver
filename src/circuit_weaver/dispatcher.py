@@ -4799,6 +4799,8 @@ def main() -> None:
     build_p.add_argument("--via-diameter", type=float,
                          help="Default netclass via diameter in mm for a new prototype project")
     build_p.add_argument("--via-drill", type=float, help="Default netclass via drill in mm for a new prototype project")
+    build_p.add_argument("--hole-clearance", type=float,
+                         help="Minimum hole clearance in mm for a new prototype project")
     build_p.add_argument("--minimum-drill", type=float, help="Explicit minimum drill in mm for a new prototype project")
     build_p.add_argument("--overwrite", action="store_true")
     build_p.add_argument(
@@ -6252,7 +6254,7 @@ def _main_dispatch(args, log_workflow_step):  # noqa: C901  # large CLI dispatch
             copper_layers=args.copper_layers,
             clearance_mm=args.clearance, minimum_drill_mm=args.minimum_drill,
             track_width_mm=getattr(args, "track_width", None), via_diameter_mm=getattr(args, "via_diameter", None),
-            via_drill_mm=getattr(args, "via_drill", None),
+            via_drill_mm=getattr(args, "via_drill", None), hole_clearance_mm=getattr(args, "hole_clearance", None),
             overwrite=args.overwrite, kicad_python_path=args.kicad_python_path,
             project_root=args.project_root,
             **({"design_spec": _load_spec_file(args.design)} if args.design else {}),
