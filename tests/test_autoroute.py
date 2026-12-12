@@ -2863,3 +2863,39 @@ class TestFreerouting25CompatibilityProposal:
             "sequential", "prioritized", "sequential"
         ]
         assert all(call["optimizer_hybrid_ratio"] is None for call in calls)
+
+
+def test_stacked_same_net_pads_of_one_footprint_are_one_qualified_land():
+    # A USB-C receptacle footprint stacks its paired VBUS contacts (A4, B9) at one position.
+    # FreeRouting reports the stack as a hole-clearance violation; the baseline qualifier
+    # used to reject the whole baseline because two pad numbers matched one position.
+    native = [
+        {"ref": "J1", "number": "A4", "net": "VBUS", "x": 10.0, "y": 20.0},
+        {"ref": "J1", "number": "B9", "net": "VBUS", "x": 10.0, "y": 20.0},
+    ]
+    dsn = [
+        {"ref": "J1", "number": "A4", "net": "VBUS", "x": 10.0, "y": 20.0},
+        {"ref": "J1", "number": "B9", "net": "VBUS", "x": 10.0, "y": 20.0},
+    ]
+    report = {
+        "$schema": "https://schemas.kicad.org/drc.v1.json",
+        "coordinateUnits": "mm",
+        "violations": [{
+            "type": "holeClearance",
+            "description": "Hole clearance violation between Pin [VBUS] and Pin [VBUS]",
+            "items": [
+                {"description": "Pin [VBUS]", "pos": {"x": 10.0, "y": -20.0}, "uuid": "1"},
+                {"description": "Pin [VBUS]", "pos": {"x": 10.0, "y": -20.0}, "uuid": "2"},
+            ],
+        }],
+    }
+    qualified = _same_native_pad_clearance_pairs(report, native, dsn)
+    assert qualified is not None and qualified["count"] == 1
+    assert qualified["pairs"][0]["endpoints"][0]["pad_number"] == "A4+B9"
+    assert _compare_clearance_reports(report, report, native, dsn, 1)["valid"] is True
+
+    # Stacked pads on different nets, or of different footprints, are never qualified.
+    other_net = [dict(native[0]), {**native[1], "net": "GND"}]
+    assert _same_native_pad_clearance_pairs(report, other_net, dsn) is None
+    other_ref = [dict(native[0]), {**native[1], "ref": "J2"}]
+    assert _same_native_pad_clearance_pairs(report, other_ref, dsn) is None
