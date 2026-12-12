@@ -144,21 +144,26 @@ def _design_ground_bridges(spec: dict[str, Any] | None) -> list[dict[str, Any]]:
 
 
 def _layout_review(placements: dict[str, dict], components: list[ComponentDef], constraints: list[dict],
-                   bounds: dict, *, ground_bridges: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+                   bounds: dict, *, ground_bridges: list[dict[str, Any]] | None = None,
+                   placement_regions: dict[str, Any] | None = None) -> dict[str, Any]:
     """Report assembly readability separately from electrical/manufacturing approval."""
     connectors = []
     warnings = []
-    # Placement has no notion of ground domains. Say so whenever the board has
-    # more than one, instead of letting an interleaved isolated design pass silently.
+    # Say whenever the board has more than one ground domain that authored
+    # placement regions do not demonstrably keep apart, instead of letting an
+    # interleaved isolated design pass silently.
     domain_finding = ground_domain_placement_finding(
         components, ground_bridges,
         positions={ref: (row.get("courtyard_center_x_mm", row["x"]), row.get("courtyard_center_y_mm", row["y"]))
                    for ref, row in placements.items()},
         pcb_constraints=constraints,
+        placement_regions=placement_regions,
     )
     if domain_finding:
         warnings.append(domain_finding["message"])
     edge_rules = {rule.get("target"): rule for rule in constraints if rule.get("edge")}
+    region_edges = {row["ref"]: row for row in (placement_regions or {}).get("connector_edges", [])
+                    if row.get("status") == "preferred"}
     for component in components:
         if component.category not in {"connector", "usb", "debug"}:
             continue
@@ -166,7 +171,9 @@ def _layout_review(placements: dict[str, dict], components: list[ComponentDef], 
         explicit = rule.get("edge") in {"top", "bottom", "left", "right"} and "rotation" in rule
         connectors.append({"reference": component.source_ref, "edge": rule.get("edge"),
                            "rotation": placements[component.source_ref]["rotation"],
-                           "edge_and_orientation_specified": explicit})
+                           "edge_and_orientation_specified": explicit,
+                           **({"region_edges": region_edges[component.source_ref]["edges"]}
+                              if component.source_ref in region_edges else {})})
         if not explicit:
             warnings.append(f"{component.source_ref}: specify the mating edge and rotation; "
                             "nearest-edge affinity cannot verify access.")
@@ -377,12 +384,15 @@ def _place_pcb_once(
     design_spec: dict[str, Any] | None = None, tidy_references: bool = False,
     feedback_min_component_gap_mm: float | None = None,
     expected_snapshots: dict[Path, str | None] | None = None,
+    references_on_fab: bool = False,
 ) -> dict[str, Any]:
     """Place an unrouted rectangular board, preserving all real pads and nets."""
     source, destination = Path(board_path).resolve(), Path(output_path).resolve()
     try:
         if not isinstance(tidy_references, bool):
             raise ValueError("tidy_references must be a boolean")
+        if not isinstance(references_on_fab, bool):
+            raise ValueError("references_on_fab must be a boolean")
         if (feedback_min_component_gap_mm is not None
                 and (isinstance(feedback_min_component_gap_mm, bool)
                      or not isinstance(feedback_min_component_gap_mm, (int, float))
@@ -425,7 +435,10 @@ def _place_pcb_once(
         authored_gap = _design_min_component_gap(design_spec)
         fallback_gap = max(authored_gap, feedback_min_component_gap_mm or 0.0)
         preferred_gap = authored_gap
-        if tidy_references:
+        # The native floor reserves room between parts for printed reference labels.
+        # Designators moved to the fabrication layer need none, so only the authored
+        # gap applies; on a dense board the floor (about 2.5 mm) leaves no legal packing.
+        if tidy_references and not references_on_fab:
             preferred_gap = _effective_min_component_gap(
                 design_spec, reference_gap_floor, feedback_min_component_gap_mm)
             constraints.append({"kind": "placement", "target": "board",
@@ -534,7 +547,9 @@ def _place_pcb_once(
         placement_config = PlacementConfig(board_width_mm=bounds["width"], board_height_mm=bounds["height"],
                                            iterations=iterations, seed=seed)
         gap_searches = []
-        result = optimize_placement(components, config=placement_config, constraints=constraints)
+        # Bridges matter only to placement regions; omitted when the design declares none.
+        bridge_kwargs = {"ground_bridges": ground_bridges} if ground_bridges else {}
+        result = optimize_placement(components, config=placement_config, constraints=constraints, **bridge_kwargs)
         if tidy_references:
             gap_searches.append({"min_component_gap_mm": effective_gap, "iterations": iterations, "seed": seed,
                                  "review_required": bool(result.get("quality", {}).get("review_required")),
@@ -550,7 +565,8 @@ def _place_pcb_once(
             effective_gap = fallback_gap
             constraints.append({"kind": "placement", "target": "board",
                                 "min_component_gap_mm": effective_gap})
-            fallback_result = optimize_placement(components, config=placement_config, constraints=constraints)
+            fallback_result = optimize_placement(components, config=placement_config, constraints=constraints,
+                                                 **bridge_kwargs)
             gap_searches.append({"min_component_gap_mm": effective_gap, "iterations": iterations, "seed": seed,
                                  "review_required": bool(fallback_result.get("quality", {}).get("review_required")),
                                  "reason": "native_floor_optimizer_review_required"})
@@ -563,6 +579,15 @@ def _place_pcb_once(
             result["effective_min_component_gap_mm"] = effective_gap
             result["gap_search_attempts"] = gap_searches
         if result["quality"]["review_required"]:
+            regions = result.get("placement_regions")
+            if regions and regions.get("status") != "satisfied":
+                # Say which region could not be honoured instead of a generic failure.
+                problems = [row["message"] for row in regions.get("blockers", [])] + [
+                    f"{row['ref']} lies {row['excess_mm']:g} mm outside placement region {row['region']}"
+                    for row in regions.get("parts_outside_region", [])]
+                shown = "; ".join(problems[:6]) + (f"; and {len(problems) - 6} more" if len(problems) > 6 else "")
+                return {"status": "error", "code": "placement-region-blocked",
+                        "message": f"Placement regions cannot be honoured: {shown}", "placement": result}
             return {"status": "error", "message": "No valid placement found within the board constraints",
                     "placement": result}
         placements = {}
@@ -578,19 +603,22 @@ def _place_pcb_once(
         result["design_intent_sha256"] = (hashlib.sha256(json.dumps(design_spec, sort_keys=True).encode()).hexdigest()
                                            if design_spec is not None else None)
         result["layout_review"] = _layout_review(placements, components, authored_constraints, bounds,
-                                                 ground_bridges=ground_bridges)
+                                                 ground_bridges=ground_bridges,
+                                                 placement_regions=result.get("placement_regions"))
         with tempfile.TemporaryDirectory(prefix=".cw-place-", dir=destination.parent) as folder:
             staged = Path(folder) / destination.name
             snapshots = _prepare_settings(source, staged)
             snapshots.update(original_snapshots)
             applied = run_kicad("place", board=str(source), output=str(staged), placements=placements,
-                                tidy_references=tidy_references,
+                                tidy_references=tidy_references, references_on_fab=references_on_fab,
                                 python_path=kicad_python_path,
                                 timeout=_native_place_timeout_seconds(len(placements)))
             if applied["status"] != "ok":
                 return {**applied, "placement": result} if tidy_references else applied
             if tidy_references:
                 result["silkscreen"] = applied.get("silkscreen", {})
+            if references_on_fab:
+                result["references_on_fab"] = applied.get("references_on_fab", {})
             keepouts = copper_keepout_report(applied, inspection)
             if keepouts is not None:
                 result["copper_keepouts"] = keepouts
@@ -627,16 +655,26 @@ def place_pcb(
     board_path: str | Path, output_path: str | Path, *, iterations: int = 5000, seed: int = 0,
     overwrite: bool = False, kicad_python_path: str | Path | None = None,
     design_spec: dict[str, Any] | None = None, tidy_references: bool = False,
+    references_on_fab: bool = False,
 ) -> dict[str, Any]:
-    """Place a board, retrying a small deterministic seed set for tidy silk."""
+    """Place a board, retrying a small deterministic seed set for tidy silk.
+
+    ``references_on_fab`` moves every reference designator from silkscreen to the
+    fabrication layer of its side: it appears on assembly drawings and is not printed.
+    Dense boards use it when the designators cannot all be printed clear of pads and
+    parts; the silkscreen label gate then has no reference fields to check.
+    """
     if not isinstance(tidy_references, bool):
         return {"status": "error", "message": "tidy_references must be a boolean"}
+    if not isinstance(references_on_fab, bool):
+        return {"status": "error", "message": "references_on_fab must be a boolean"}
     if isinstance(seed, bool) or not isinstance(seed, int):
         return {"status": "error", "message": "seed must be an integer"}
     if not tidy_references:
         return _place_pcb_once(
             board_path, output_path, iterations=iterations, seed=seed, overwrite=overwrite,
             kicad_python_path=kicad_python_path, design_spec=design_spec, tidy_references=False,
+            references_on_fab=references_on_fab,
         )
 
     source, destination = Path(board_path).resolve(), Path(output_path).resolve()
@@ -667,6 +705,7 @@ def place_pcb(
                 candidate = _place_pcb_once(
                     source, candidate_path, iterations=iterations, seed=attempt_seed, overwrite=False,
                     kicad_python_path=kicad_python_path, design_spec=design_spec, tidy_references=True,
+                    references_on_fab=references_on_fab,
                     feedback_min_component_gap_mm=feedback_gap,
                     expected_snapshots=original_snapshots,
                 )

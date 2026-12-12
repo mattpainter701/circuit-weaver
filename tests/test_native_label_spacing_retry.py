@@ -315,3 +315,54 @@ def test_native_floor_review_retries_once_at_authored_gap_and_keeps_gates(
     else:
         assert result["status"] == "ok"
         assert [search["review_required"] for search in placement["gap_search_attempts"]] == [True, False]
+
+
+def test_references_on_fab_skip_the_label_gap_floor(tmp_path, monkeypatch):
+    # The native floor reserves room for printed reference labels. With designators on the
+    # fabrication layer there are no printed labels, so only the authored (or default) gap
+    # applies; the floor alone made a dense board impossible to legalize.
+    from circuit_weaver.drc_runner import DrcResult
+    from circuit_weaver.pcb_layout import _place_pcb_once
+
+    source, destination = tmp_path / "source.kicad_pcb", tmp_path / "out.kicad_pcb"
+    source.write_bytes(b"source")
+    footprint = {"ref": "R1", "footprint": "Resistor_SMD:R_0603_1608Metric",
+                 "width": 2.0, "height": 1.0, "courtyard_width": 2.0,
+                 "courtyard_height": 1.0, "courtyard_center_x": 0.0,
+                 "courtyard_center_y": 0.0, "reference_size_mm": [3.5, 2.0965],
+                 "pads": [], "layer": "front", "locked": False}
+    monkeypatch.setattr("circuit_weaver.pcb_layout.preflight_pcb", lambda *_: {"routable": True})
+    requests = []
+
+    def worker(operation, **kwargs):
+        if operation == "inspect":
+            return {"status": "ok", "rectangular_outline": True, "track_count": 0, "zone_count": 0,
+                    "bounds": {"x": 0.0, "y": 0.0, "width": 100.0, "height": 100.0},
+                    "footprints": [footprint]}
+        requests.append(kwargs)
+        Path(kwargs["output"]).write_bytes(b"staged")
+        return {"status": "ok", "silkscreen": {"unresolved_count": 0, "remaining_conflict_count": 0},
+                "references_on_fab": {"moved_count": 1, "layer": "fabrication"}}
+
+    gaps = []
+
+    def optimizer(components, *, config, constraints):
+        gaps.append([rule["min_component_gap_mm"] for rule in constraints
+                     if rule.get("target") == "board" and "min_component_gap_mm" in rule])
+        return {"placements": {"R1": {"x": 10.0, "y": 10.0, "rotation": 0.0, "layer": "front"}},
+                "quality": {"review_required": False},
+                "board_width_mm": config.board_width_mm, "board_height_mm": config.board_height_mm}
+
+    monkeypatch.setattr("circuit_weaver.pcb_layout.run_kicad", worker)
+    monkeypatch.setattr("circuit_weaver.pcb_layout.optimize_placement", optimizer)
+    monkeypatch.setattr(
+        "circuit_weaver.pcb_layout.run_drc", lambda board, **_: DrcResult(status="ok", board=str(board)))
+    monkeypatch.setattr("circuit_weaver.pcb_layout._publish", lambda staged, dest, *_: Path(staged).replace(dest))
+
+    result = _place_pcb_once(source, destination, tidy_references=True, references_on_fab=True)
+
+    assert result["status"] == "ok", result
+    assert gaps == [[]]                    # no floor added: the default gap of the optimizer stands
+    assert result["placement"]["effective_min_component_gap_mm"] == 0.5
+    assert requests[0]["references_on_fab"] is True
+    assert result["placement"]["references_on_fab"] == {"moved_count": 1, "layer": "fabrication"}

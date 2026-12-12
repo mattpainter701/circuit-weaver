@@ -238,6 +238,9 @@ def _canonical_geometry_record(block: str) -> tuple[tuple[Any, ...], str]:
     return key, rendered
 
 
+_IMAGE_KEEPOUT_KINDS = frozenset({"keepout", "wire_keepout", "via_keepout"})
+
+
 def _image_geometry(block: str) -> tuple[tuple[Any, ...], list[str]]:
     geometry: list[tuple[tuple[Any, ...], str]] = []
     pins: list[tuple[tuple[Any, ...], str]] = []
@@ -274,9 +277,11 @@ def _image_geometry(block: str) -> tuple[tuple[Any, ...], list[str]]:
             else:
                 raise ValueError("unknown image pin child; refusing canonicalization")
             pins.append((signature, child))
-        elif kind == "keepout":
+        elif kind in _IMAGE_KEEPOUT_KINDS:
             # Keep the whole nested keepout record byte-for-byte; it is part of
             # the image geometry key, so aliases collapse only when identical.
+            # KiCad writes a footprint's own rule area as keepout, wire_keepout
+            # or via_keepout depending on what the area excludes.
             keepouts.append((child, child))
         else:
             raise ValueError(f"unknown image record {kind!r}; refusing canonicalization")

@@ -394,27 +394,95 @@ def _placed_domain_extents(
     }
 
 
+def _region_coverage(
+    measured: Mapping[str, Any] | None,
+    pcb_constraints: Any,
+    components,
+    ground_bridges,
+) -> dict[str, Any] | None:
+    """How authored placement regions cover the ground domains; ``None`` without regions.
+
+    With a measured placement result, ``separated`` is true only when every
+    domain has a region, no region finding blocks and no part lies outside
+    its region. Without one (validation), regions are only declared.
+    """
+    if measured is not None:
+        uncovered = list(measured.get("uncovered_domains") or [])
+        outside = list(measured.get("parts_outside_region") or [])
+        blockers = list(measured.get("blockers") or [])
+        separated = measured.get("status") == "satisfied" and not uncovered and not outside and not blockers
+        problems = []
+        if uncovered:
+            problems.append(f"no placement region covers domain(s) {', '.join(uncovered)}")
+        if outside:
+            problems.append(f"{len(outside)} part(s) lie outside their region")
+        if blockers:
+            problems.append(f"{len(blockers)} region finding(s) block the placement")
+        return {
+            "source": "placement",
+            "separated": separated,
+            "uncovered_domains": uncovered,
+            "parts_outside_region": outside,
+            "blocker_count": len(blockers),
+            "message": (
+                "Placement regions keep the domains apart only in part: " + "; ".join(problems) + "."
+                if problems else "Placement regions hold every domain."
+            ),
+        }
+    from .placement_regions import is_region_record, placement_regions, resolve_region_membership
+
+    records = [raw for raw in (pcb_constraints or []) if is_region_record(raw)]
+    if not records:
+        return None
+    try:
+        regions = placement_regions(records)
+    except ValueError as exc:
+        return {"source": "declared", "separated": False, "uncovered_domains": [],
+                "message": f"The placement regions are invalid: {exc}."}
+    membership = resolve_region_membership(regions, list(components), ground_bridges)
+    uncovered = membership["uncovered_domains"]
+    if uncovered:
+        message = (
+            f"Placement regions do not cover domain(s) {', '.join(uncovered)}; parts of those domains are "
+            "placed freely."
+        )
+    else:
+        message = (
+            "Placement regions cover every domain; the place stage measures whether every part stays inside "
+            "its region and drops this warning when it does."
+        )
+    return {"source": "declared", "separated": False, "uncovered_domains": uncovered, "message": message}
+
+
 def ground_domain_placement_finding(
     components,
     ground_bridges=None,
     *,
     positions: Mapping[str, tuple[float, float]] | None = None,
     pcb_constraints: Any = None,
+    placement_regions: Mapping[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """Report ground domains that placement neither separates nor spaces.
 
     Returns ``None`` for a design with at most one ground domain (after
     ``ground_bridges`` merging), so single-domain designs are unaffected.
-    The finding is a warning: the placement engine has no notion of ground
-    domains and the design cannot declare a clearance between them, so the
-    board must be reviewed by hand. *positions* (part centre per reference)
-    adds the measured extent of each domain on the proposed placement.
+    The finding is a warning: placement keeps domains apart only through
+    authored ``kind: placement_region`` records, so without them the board
+    must be reviewed by hand. *positions* (part centre per reference) adds the
+    measured extent of each domain on the proposed placement.
+
+    *placement_regions* is the optimizer's measured region result. When it
+    shows every domain covered by a region, no blocking region finding and no
+    part outside its region, the warning is dropped (``None``).
     """
     from .component_db import partition_ground_domains
 
     partition = partition_ground_domains(components, ground_bridges)
     domains = partition["domains"]
     if len(domains) < 2:
+        return None
+    region_status = _region_coverage(placement_regions, pcb_constraints, components, ground_bridges)
+    if region_status is not None and region_status["separated"]:
         return None
 
     names = ", ".join(" + ".join(domain["ground_nets"]) for domain in domains)
@@ -431,7 +499,14 @@ def ground_domain_placement_finding(
         from .pcb_isolation import isolation_covers_every_domain_pair
 
         declared = isolation_covers_every_domain_pair(pcb_constraints, list(components), ground_bridges)
-    if declared:
+    if region_status is not None:
+        message += " " + region_status["message"]
+        if declared:
+            message += (
+                " The design declares a clearance between every pair of domains (authored distances), which"
+                " KiCad DRC checks on the placed and routed board."
+            )
+    elif declared:
         message += (
             " Automatic placement does not keep ground domains apart. The design declares a clearance between"
             " every pair of them (authored distances), which KiCad DRC checks on the placed and routed board;"
@@ -460,6 +535,8 @@ def ground_domain_placement_finding(
         "placement_separates_domains": False,
         "inter_domain_clearance_declared": declared,
     }
+    if region_status is not None:
+        finding["placement_regions"] = {key: value for key, value in region_status.items() if key != "message"}
     if positions is not None:
         finding["placed_extents"] = _placed_domain_extents(domains, positions)
         overlapping = len(finding["placed_extents"]["overlapping_domain_pairs"])

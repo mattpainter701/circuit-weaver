@@ -582,6 +582,8 @@ def _check_snapshot(snapshot: dict[Path, str | None]) -> None:
 
 def _restore_authored_project_settings(
     board: Path, payloads: dict[str, bytes | None], *, clearance_mm=None, minimum_drill_mm=None,
+    netclass: dict[str, float] | None = None,
+    net_classes: list[dict[str, Any]] | None = None,
 ) -> dict[Path, str]:
     """Undo native SaveBoard defaults without discarding explicit prototype assumptions."""
     restored = {}
@@ -597,7 +599,8 @@ def _restore_authored_project_settings(
                 raise ValueError("Source KiCad project settings are not valid JSON") from exc
             if not isinstance(settings, dict):
                 raise ValueError("Source KiCad project settings must be a JSON object")
-            if clearance_mm is not None:
+            netclass = netclass or {}
+            if clearance_mm is not None or netclass:
                 # The public preflight permits this only when the source does
                 # not own board/netclass rules. Reuse the native schema rather
                 # than inventing a KiCad-version-specific NET_SETTINGS payload.
@@ -611,21 +614,82 @@ def _restore_authored_project_settings(
                     raise ValueError("Native project has no verifiable netclass list")
                 defaults = [x for x in net_settings.get("classes", [])
                             if isinstance(x, dict) and x.get("name") == "Default"]
-                if len(defaults) != 1 or defaults[0].get("clearance") != clearance_mm:
+                if len(defaults) != 1 or (clearance_mm is not None and defaults[0].get("clearance") != clearance_mm):
                     raise ValueError("Native project did not retain the requested prototype clearance")
+                native_keys = {"track_width_mm": "track_width", "via_diameter_mm": "via_diameter",
+                               "via_drill_mm": "via_drill"}
+                for name, value in netclass.items():
+                    if name in native_keys and defaults[0].get(native_keys[name]) != value:
+                        raise ValueError(f"Native project did not retain the requested default {name}")
+                for priority, named in enumerate(net_classes or []):
+                    # Named classes copy the default class and override what the author gave;
+                    # KiCad assigns nets to them by the patterns (first matching class wins).
+                    entry = {**defaults[0], "name": named["name"], "priority": priority}
+                    for name, key in native_keys.items():
+                        if name in named:
+                            entry[key] = named[name]
+                    if "clearance_mm" in named:
+                        entry["clearance"] = named["clearance_mm"]
+                    net_settings["classes"].append(entry)
+                    patterns = net_settings.get("netclass_patterns") or []
+                    patterns.extend({"netclass": named["name"], "pattern": pattern} for pattern in named["patterns"])
+                    net_settings["netclass_patterns"] = patterns
                 settings["net_settings"] = net_settings
-            if minimum_drill_mm is not None:
+            if minimum_drill_mm is not None or netclass:
                 current = settings
                 for key in ("board", "design_settings", "rules"):
                     current = current.setdefault(key, {})
                     if not isinstance(current, dict):
                         raise ValueError("Source KiCad board settings are malformed")
-                current["min_through_hole_diameter"] = float(minimum_drill_mm)
-            if clearance_mm is not None or minimum_drill_mm is not None:
+                # Board minimums must admit the default netclass, or KiCad DRC rejects every
+                # track and via drawn with it (its built-in minimums are larger than these).
+                minimums = {"track_width_mm": "min_track_width", "via_diameter_mm": "min_via_diameter",
+                            "via_drill_mm": "min_through_hole_diameter", "hole_clearance_mm": "min_hole_clearance"}
+                for name, rule in minimums.items():
+                    if name in netclass:
+                        current[rule] = netclass[name]
+                if minimum_drill_mm is not None:
+                    current["min_through_hole_diameter"] = float(minimum_drill_mm)
+            if clearance_mm is not None or minimum_drill_mm is not None or netclass:
                 content = (json.dumps(settings, indent=2) + "\n").encode("utf-8")
         destination.write_bytes(content)
         restored[destination] = hashlib.sha256(content).hexdigest()
     return restored
+
+
+def _validated_net_classes(net_classes: Any) -> list[dict[str, Any]]:
+    """Check authored named netclasses: name, net-name patterns and positive sizes in mm."""
+    if net_classes is None:
+        return []
+    if not isinstance(net_classes, list):
+        raise ValueError("net_classes must be a list")
+    out, names = [], set()
+    for row in net_classes:
+        if not isinstance(row, dict):
+            raise ValueError("each net class must be a mapping")
+        unknown = set(row) - {"name", "patterns", "track_width_mm", "clearance_mm", "via_diameter_mm", "via_drill_mm"}
+        if unknown:
+            raise ValueError(f"net class has unknown keys: {sorted(unknown)}")
+        name = row.get("name")
+        if not isinstance(name, str) or not name.strip() or name == "Default" or name in names:
+            raise ValueError("each net class needs a unique name other than Default")
+        patterns = row.get("patterns")
+        if (not isinstance(patterns, list) or not patterns
+                or not all(isinstance(p, str) and p.strip() for p in patterns)):
+            raise ValueError(f"net class {name} needs a non-empty list of net-name patterns")
+        clean = {"name": name, "patterns": list(patterns)}
+        for key in ("track_width_mm", "clearance_mm", "via_diameter_mm", "via_drill_mm"):
+            if key in row:
+                value = row[key]
+                if (isinstance(value, bool) or not isinstance(value, (int, float))
+                        or not math.isfinite(value) or value <= 0):
+                    raise ValueError(f"net class {name}: {key} must be a finite positive millimeter value")
+                clean[key] = float(value)
+        if "via_drill_mm" in clean and clean["via_drill_mm"] >= clean.get("via_diameter_mm", math.inf):
+            raise ValueError(f"net class {name}: via_drill_mm must be smaller than via_diameter_mm")
+        names.add(name)
+        out.append(clean)
+    return out
 
 
 def _authored_board_rules(
@@ -821,6 +885,11 @@ def schematic_to_pcb(
     minimum_drill_mm: float | None = None,
     copper_layers: int = 2,
     overwrite: bool = False,
+    track_width_mm: float | None = None,
+    via_diameter_mm: float | None = None,
+    via_drill_mm: float | None = None,
+    hole_clearance_mm: float | None = None,
+    net_classes: list[dict[str, Any]] | None = None,
     kicad_python_path: str | Path | None = None,
     project_root: str | Path | None = None,
     design_spec: dict[str, Any] | None = None,
@@ -854,6 +923,18 @@ def schematic_to_pcb(
             or clearance_mm <= 0
         ):
             raise ValueError("Clearance must be a finite positive millimeter value")
+        netclass = {"track_width_mm": track_width_mm, "via_diameter_mm": via_diameter_mm,
+                    "via_drill_mm": via_drill_mm, "hole_clearance_mm": hole_clearance_mm}
+        for name, value in netclass.items():
+            if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float))
+                                      or not math.isfinite(float(value)) or value <= 0):
+                raise ValueError(f"{name} must be a finite positive millimeter value")
+        netclass = {name: float(value) for name, value in netclass.items() if value is not None}
+        if "via_drill_mm" in netclass and netclass["via_drill_mm"] >= netclass.get("via_diameter_mm", math.inf):
+            raise ValueError("via_drill_mm must be smaller than via_diameter_mm")
+        named_classes = _validated_net_classes(net_classes)
+        if named_classes and not netclass:
+            raise ValueError("net_classes need the default netclass options (track_width_mm and friends) as well")
         if target.exists() and not overwrite:
             raise FileExistsError(f"Output already exists; pass overwrite=True to replace it: {target}")
         if minimum_drill_mm is not None and (
@@ -884,6 +965,13 @@ def schematic_to_pcb(
         ):
             raise ValueError(
                 "Cannot override clearance when source project already defines board rules, "
+                "net classes, or a design-rules file"
+            )
+        if netclass and _source_project_has_clearance_rules(
+            source_project_settings[".kicad_pro"], source_project_settings[".kicad_dru"]
+        ):
+            raise ValueError(
+                "Cannot override track width or via size when source project already defines board rules, "
                 "net classes, or a design-rules file"
             )
         if minimum_drill_mm is not None and _source_project_has_clearance_rules(
@@ -973,6 +1061,7 @@ def schematic_to_pcb(
                 "height_mm": float(height_mm),
                 "clearance_mm": float(clearance_mm) if clearance_mm is not None else None,
                 "minimum_drill_mm": float(minimum_drill_mm) if minimum_drill_mm is not None else None,
+                "netclass_defaults": netclass,
                 "copper_layers": copper_layers,
                 "components": model["components"],
                 "nets": model["nets"],
@@ -1000,7 +1089,8 @@ def schematic_to_pcb(
             # with fresh defaults. DRC and publication must use authored rules.
             restored_settings = _restore_authored_project_settings(
                 staged_board, source_settings_payloads,
-                clearance_mm=clearance_mm, minimum_drill_mm=minimum_drill_mm,
+                clearance_mm=clearance_mm, minimum_drill_mm=minimum_drill_mm, netclass=netclass,
+                net_classes=named_classes,
             )
             drc = run_drc(staged_board, evidence_ledger=EvidenceLedger(), project_context=project)
             _check_snapshot(restored_settings)
@@ -1069,7 +1159,8 @@ def schematic_to_pcb(
                     {**({"default_netclass_clearance_mm": float(clearance_mm)}
                         if clearance_mm is not None else {}),
                      **({"minimum_drill_mm": float(minimum_drill_mm)}
-                        if minimum_drill_mm is not None else {})}
+                        if minimum_drill_mm is not None else {}),
+                     **{f"default_netclass_{name}": value for name, value in netclass.items()}}
                 ),
                 "copper_layers": {
                     "count": int(worker["copper_layer_count"]),

@@ -154,6 +154,10 @@ files, and differently named JSON designs remain supported.
 | Option | Native routing flag | Accepted values |
 | --- | --- | --- |
 | `copper_layers` | `build-pcb --copper-layers` | Integer `2` or `4`; default `2` |
+| `track_width_mm`, `via_diameter_mm`, `via_drill_mm` | `build-pcb --track-width`, `--via-diameter`, `--via-drill` | Finite positive millimetres for the default netclass of a new prototype board; the drill must be smaller than the via. The board's minimum track width, via diameter and drill are set to the same values, so KiCad DRC accepts copper drawn with them. `hole_clearance_mm` (`--hole-clearance`) sets the board's minimum hole clearance. Boards with 0.4 mm pitch parts need narrower tracks and smaller vias than the defaults to escape the pins |
+| `net_classes` | `build-pcb --net-classes-json` | List of named classes `{name, patterns, track_width_mm, clearance_mm, via_diameter_mm, via_drill_mm}`; each copies the default netclass, overrides what is given, and takes the nets whose names match its patterns (first class wins). Needs the default netclass options. KiCad's Specctra export carries them to the router, so supply nets can route wider than signals |
+| `reference_labels` | `place-pcb --references-on-fab` | `"silkscreen"` (default) or `"fabrication"`: move every reference designator to the fabrication layer (assembly drawing, not printed) when a dense board cannot print them all clear of pads and parts |
+| `place_timeout` | place-stage time limit | Seconds, 300–7,200; default 300. Raise it for large boards, above all with placement regions, which use the Python scorer |
 | `ground_plane` | route-stage zone plan | Object with `net`, `layers`, `edge_clearance_mm`, `clearance_mm`, `min_thickness_mm`, `thermal_gap_mm`, `thermal_spoke_width_mm`, and `protected_connections` |
 | `route_timeout` | `--timeout` | Positive seconds; workflow clamps the router budget to 1–1,800 seconds |
 | `route_max_passes` | `--max-passes` | Integer 0–9,999; 0 leaves the pass count unlimited |
@@ -429,7 +433,7 @@ requested timeout occurred.
 Private candidate reports and current progress remain available when the bounded
 search cannot finish; they do not constitute completion or manufacturing approval.
 
-The initial implementation supports rectangular repair inputs without zones.
+The initial implementation supports rectangular repair inputs without copper zones. Keep-out rule areas are allowed: a repair link that enters one fails the fresh DRC every candidate must pass.
 For a workflow-authored plane, use these saved options with `plan_workflow`,
 `run_workflow` or the existing MCP `options_json` argument:
 

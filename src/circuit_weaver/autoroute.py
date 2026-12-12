@@ -1370,6 +1370,9 @@ def _same_native_pad_clearance_pairs(
     FreeRouting 2.4.1 reports intentional same-net geometry overlaps as clearance
     failures. The exception is deliberately limited to pairs whose two endpoints
     both resolve to the same native footprint reference, pad number, and net.
+    Pads stacked at one position by the footprint itself (for example a USB-C
+    receptacle's paired VBUS and GND contacts) count as one land when they share
+    the footprint and the net; their pad numbers are kept together in the identity.
     Coordinates and FreeRouting item UUIDs remain in the returned audit rows.
     """
     try:
@@ -1433,22 +1436,27 @@ def _same_native_pad_clearance_pairs(
                 for pad in dsn_pads
                 if abs(pad["x"] - native_x) <= tolerance_mm and abs(pad["y"] - native_y) <= tolerance_mm
             ]
-            if len(native_matches) != 1 or not dsn_matches:
+            if not native_matches or not dsn_matches:
                 return None
-            reference, number, net = next(iter(native_matches))
+            if len({(ref, pad_net) for ref, _number, pad_net in native_matches}) != 1:
+                return None
+            reference, _, net = next(iter(native_matches))
+            numbers = sorted(number for _ref, number, _net in native_matches)
+            number = "+".join(numbers)
+
+            def _is_alias(pad_number: str) -> bool:
+                return any(pad_number == candidate or re.fullmatch(re.escape(candidate) + r"@\d+", pad_number)
+                           for candidate in numbers)
+
             aliases = sorted(
                 {
                     pad["number"]
                     for pad in dsn_matches
-                    if pad["ref"] == reference
-                    and pad["net"] == net
-                    and (pad["number"] == number or re.fullmatch(re.escape(number) + r"@\d+", pad["number"]))
+                    if pad["ref"] == reference and pad["net"] == net and _is_alias(pad["number"])
                 }
             )
             if not aliases or any(
-                pad["ref"] != reference
-                or pad["net"] != net
-                or not (pad["number"] == number or re.fullmatch(re.escape(number) + r"@\d+", pad["number"]))
+                pad["ref"] != reference or pad["net"] != net or not _is_alias(pad["number"])
                 for pad in dsn_matches
             ):
                 return None

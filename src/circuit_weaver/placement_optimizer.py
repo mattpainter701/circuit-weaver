@@ -225,6 +225,9 @@ class ComponentPlacement:
     native_footprint_is_smd: bool | None = None
     native_opposite_courtyard_known: bool | None = None
     native_opposite_courtyard_present: bool | None = None
+    # Authored placement region confining this courtyard: (left, top, right, bottom).
+    region_id: str = ""
+    region_bounds: tuple[float, float, float, float] | None = None
     native_surface_cache: tuple[tuple[Any, ...], str | None] | None = field(
         default=None, repr=False, compare=False
     )
@@ -244,6 +247,13 @@ class _ConstraintPlan:
     deferred: list[dict[str, Any]] = field(default_factory=list)
     unsupported: list[dict[str, Any]] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    # Authored ``kind: placement_region`` records, resolved against the parts.
+    # Empty for a design without regions; every region code path checks this.
+    regions: list[dict[str, Any]] = field(default_factory=list)
+    region_of: dict[str, str] = field(default_factory=dict)
+    region_edges: dict[str, list[str]] = field(default_factory=dict)
+    region_report: dict[str, Any] | None = None
+    region_blockers: list[dict[str, Any]] = field(default_factory=list)
 
 
 def component_part_number(comp: ComponentDef) -> str:
@@ -476,9 +486,11 @@ def _build_constraint_plan(
     components: list[ComponentDef],
     config: PlacementConfig,
     constraints: list[dict[str, Any]] | None,
+    ground_bridges: list[dict[str, Any]] | None = None,
 ) -> tuple[PlacementConfig, _ConstraintPlan]:
     """Normalize the documented placement subset and expose everything else."""
     raw_constraints = [item for item in (constraints or []) if isinstance(item, dict)]
+    region_records: list[tuple[int, dict[str, Any]]] = []
     plan = _ConstraintPlan(supplied_count=len(raw_constraints))
     if (config.board_width_mm, config.board_height_mm) != (100.0, 80.0):
         plan.board_dimension_source = "config"
@@ -497,6 +509,9 @@ def _build_constraint_plan(
         kind = _constraint_kind(raw)
         target = _constraint_target(raw)
         target_lower = target.lower()
+        if kind == "placement_region":
+            region_records.append((index, raw))
+            continue
         if kind not in _PLACEMENT_CONSTRAINT_KINDS:
             if kind == "" and _is_board_dimension_constraint(raw):
                 kind = "placement"
@@ -673,7 +688,163 @@ def _build_constraint_plan(
             }
         )
 
+    if region_records:
+        _apply_placement_regions(plan, components, effective_config, raw_constraints, ground_bridges)
     return effective_config, plan
+
+
+def _apply_placement_regions(
+    plan: _ConstraintPlan,
+    components: list[ComponentDef],
+    config: PlacementConfig,
+    raw_constraints: list[dict[str, Any]],
+    ground_bridges: list[dict[str, Any]] | None,
+) -> None:
+    """Resolve authored placement regions into the plan, recording every blocking finding.
+
+    Only called when the design has ``kind: placement_region`` records. A
+    finding that makes the regions unusable (an invalid record, a region off
+    the board or too small for its parts, a fixed part outside its region)
+    goes to ``plan.unsupported`` as well, so the placement is never reported
+    as ready.
+    """
+    from .placement_regions import (
+        is_connector_part,
+        placement_regions,
+        region_bounds,
+        region_outside_board,
+        resolve_region_membership,
+        touched_edges,
+    )
+
+    def block(code: str, subject: str, message: str) -> None:
+        plan.region_blockers.append({"code": code, "subject": subject, "message": message})
+        plan.unsupported.append({"index": None, "kind": "placement_region", "code": code, "target": subject,
+                                 "reason": message})
+
+    try:
+        regions = placement_regions(raw_constraints)
+    except ValueError as exc:
+        block("placement-region-invalid", "pcb_constraints", str(exc))
+        return
+    if plan.board_dimension_source == "derived_review":
+        block("placement-region-without-board", "board",
+              "Placement regions are board coordinates; declare the board outline (kind: placement, target: board, "
+              "board_width_mm, board_height_mm) so the regions describe the real board.")
+        return
+    membership = resolve_region_membership(regions, components, ground_bridges, fixed_refs=plan.fixed)
+    for error in membership["errors"]:
+        block(error["code"], error["subject"], error["message"])
+    width, height = config.board_width_mm, config.board_height_mm
+    sizes = {str(comp.source_ref): estimate_component_size(comp) for comp in components if comp.source_ref}
+    gap = config.min_component_gap_mm
+    rows: list[dict[str, Any]] = []
+    for region in membership["regions"]:
+        left, top, right, bottom = region_bounds(region)
+        if region_outside_board(region, width, height):
+            block("placement-region-outside-board", region["id"],
+                  f"Placement region '{region['id']}' ({left:g}, {top:g}) to ({right:g}, {bottom:g}) mm lies outside "
+                  f"the {width:g} x {height:g} mm board.")
+        region_width, region_height = right - left, bottom - top
+        area = region_width * region_height
+        needed = 0.0
+        for ref in region["members"]:
+            part_width, part_height = sizes.get(ref, (0.0, 0.0))
+            needed += (part_width + gap) * (part_height + gap)
+            fits = (part_width <= region_width and part_height <= region_height) or (
+                part_height <= region_width and part_width <= region_height)
+            if not fits:
+                block("placement-region-capacity", region["id"],
+                      f"{ref} ({part_width:g} x {part_height:g} mm) does not fit in placement region "
+                      f"'{region['id']}' ({region_width:g} x {region_height:g} mm) in any orientation.")
+        if needed > area + 1e-9:
+            block("placement-region-capacity", region["id"],
+                  f"Placement region '{region['id']}' holds {region_width:g} x {region_height:g} mm "
+                  f"({area:.1f} mm2), but its {len(region['members'])} part(s) need at least {needed:.1f} mm2 of "
+                  f"courtyard with the {gap:g} mm part gap. Enlarge the region or move parts out of it.")
+        for ref in region["members"]:
+            fixed = plan.fixed.get(ref)
+            if fixed is None:
+                continue
+            part_width, part_height = _rotated_dimensions(*sizes.get(ref, (0.0, 0.0)), float(fixed["rotation"]))
+            x, y = float(fixed["x_mm"]), float(fixed["y_mm"])
+            if (x - part_width / 2 < left - 1e-6 or x + part_width / 2 > right + 1e-6
+                    or y - part_height / 2 < top - 1e-6 or y + part_height / 2 > bottom + 1e-6):
+                block("placement-region-fixed-part-outside", ref,
+                      f"{ref} is fixed at ({x:g}, {y:g}) mm, so its courtyard leaves placement region "
+                      f"'{region['id']}' it is confined to. Move the fixed position or the region.")
+        rows.append({**region, "bounds": (left, top, right, bottom),
+                     "touched_edges": touched_edges(region, width, height, config.edge_clearance_mm),
+                     "courtyard_area_needed_mm2": round(needed, 2), "area_mm2": round(area, 2)})
+    plan.regions = rows
+    plan.region_of = dict(membership["assignment"])
+    region_by_id = {row["id"]: row for row in rows}
+    connector_edges: list[dict[str, Any]] = []
+    for comp in components:
+        ref = str(comp.source_ref or "")
+        region_id = plan.region_of.get(ref)
+        if not region_id or not is_connector_part(ref, comp.category):
+            continue
+        if ref in plan.fixed or ref in plan.edges:
+            connector_edges.append({"ref": ref, "region": region_id, "edges": [], "status": "authored_constraint"})
+            continue
+        edges = list(region_by_id[region_id]["touched_edges"])
+        if edges:
+            plan.region_edges[ref] = edges
+            connector_edges.append({"ref": ref, "region": region_id, "edges": edges, "status": "preferred"})
+        else:
+            connector_edges.append({"ref": ref, "region": region_id, "edges": [], "status": "region_touches_no_edge",
+                                    "message": f"Placement region '{region_id}' touches no board edge; {ref} gets "
+                                               "no edge preference."})
+    for warning in membership["warnings"]:
+        plan.warnings.append(warning["message"])
+    for row in rows:
+        plan.applied.append({"kind": "placement_region", "target": row["id"], "x_mm": row["x_mm"],
+                             "y_mm": row["y_mm"], "width_mm": row["width_mm"], "height_mm": row["height_mm"],
+                             "member_count": len(row["members"])})
+    plan.region_report = {
+        "model": "authored_rectangle_courtyard_containment",
+        "regions": [{key: value for key, value in row.items() if key != "bounds"} for row in rows],
+        "inferred_memberships": membership["inferred"],
+        "unconfined_parts": membership["unconfined"],
+        "spanning_parts": membership["spanning"],
+        "uncovered_domains": membership["uncovered_domains"],
+        "domains": membership["domains"],
+        "connector_edges": connector_edges,
+        "warnings": membership["warnings"],
+        "blockers": plan.region_blockers,
+    }
+
+
+def _region_excess(placement: ComponentPlacement) -> float:
+    """Total distance (mm) the courtyard extends past its region's sides; 0 when free or inside."""
+    if placement.region_bounds is None:
+        return 0.0
+    width, height = _effective_dimensions(placement)
+    left, top, right, bottom = placement.region_bounds
+    return (
+        max(0.0, left - (placement.x - width / 2))
+        + max(0.0, (placement.x + width / 2) - right)
+        + max(0.0, top - (placement.y - height / 2))
+        + max(0.0, (placement.y + height / 2) - bottom)
+    )
+
+
+def _region_box(placement: ComponentPlacement, config: PlacementConfig) -> tuple[float, float, float, float]:
+    """Where the courtyard may go: the region, inside the board's edge clearance."""
+    left, top, right, bottom = placement.region_bounds or (0.0, 0.0, config.board_width_mm, config.board_height_mm)
+    margin = config.edge_clearance_mm
+    return (max(left, margin), max(top, margin),
+            min(right, config.board_width_mm - margin), min(bottom, config.board_height_mm - margin))
+
+
+def _clamp_into_region(placement: ComponentPlacement, config: PlacementConfig) -> None:
+    if placement.region_bounds is None:
+        return
+    width, height = _effective_dimensions(placement)
+    left, top, right, bottom = _region_box(placement, config)
+    placement.x = max(left + width / 2, min(placement.x, right - width / 2))
+    placement.y = max(top + height / 2, min(placement.y, bottom - height / 2))
 
 
 def _family_seed_net_edges(
@@ -995,6 +1166,36 @@ def _family_grid_seed_positions(
     return result
 
 
+_EDGE_ORDER = ("left", "right", "top", "bottom")
+
+
+def _region_seed_config(region: dict[str, Any], config: PlacementConfig) -> PlacementConfig:
+    """A seeding canvas the size of one region; its origin is the region's top-left corner."""
+    left, top, right, bottom = region["bounds"]
+    return replace(config, board_width_mm=right - left, board_height_mm=bottom - top, edge_clearance_mm=0.0)
+
+
+def _region_family_grid_seed_positions(
+    components: list[ComponentDef],
+    config: PlacementConfig,
+    regions: dict[str, dict[str, Any]],
+    region_of: dict[str, str],
+) -> dict[str, tuple[float, float]]:
+    """Family-grid seed per region (and one for the free parts), so each family starts in its region."""
+
+    def family_region(component: ComponentDef) -> str:
+        root = str(getattr(component, "placement_parent_ref", "") or "").strip() or str(component.source_ref)
+        return region_of.get(root, "")
+
+    result = _family_grid_seed_positions([c for c in components if not family_region(c)], config)
+    for region_id, region in sorted(regions.items()):
+        members = [c for c in components if family_region(c) == region_id]
+        left, top = region["bounds"][0], region["bounds"][1]
+        for ref, (x, y) in _family_grid_seed_positions(members, _region_seed_config(region, config)).items():
+            result[ref] = (x + left, y + top)
+    return result
+
+
 def _init_placements(
     components: list[ComponentDef],
     config: PlacementConfig,
@@ -1005,7 +1206,14 @@ def _init_placements(
     """Create initial placement state with zone-based positions."""
     placements: list[ComponentPlacement] = []
     placement_by_ref: dict[str, ComponentPlacement] = {}
-    family_grid = _family_grid_seed_positions(components, config)
+    plan_regions = (
+        {row["id"]: row for row in constraint_plan.regions} if constraint_plan and constraint_plan.regions else {}
+    )
+    region_of = constraint_plan.region_of if plan_regions else {}
+    if plan_regions:
+        family_grid = _region_family_grid_seed_positions(components, config, plan_regions, region_of)
+    else:
+        family_grid = _family_grid_seed_positions(components, config)
     zone_counters: dict[str, int] = {}
     support_counters: dict[str, int] = {}
     support_seed_counters: dict[tuple[str, str, str, tuple[str, ...]], int] = {}
@@ -1066,10 +1274,19 @@ def _init_placements(
             if seeded_position is not None:
                 x, y = seeded_position
             else:
-                zone_cx, zone_cy = _zone_center_mm(cat, config)
+                seed_region = plan_regions.get(region_of.get(comp.source_ref, "")) if plan_regions else None
+                if seed_region is not None:
+                    # Category anchors scaled to the region the part is confined to.
+                    zone_cx, zone_cy = _zone_center_mm(cat, _region_seed_config(seed_region, config))
+                    zone_cx += seed_region["bounds"][0]
+                    zone_cy += seed_region["bounds"][1]
+                    counter_key = f"{seed_region['id']}\x00{cat}"
+                else:
+                    zone_cx, zone_cy = _zone_center_mm(cat, config)
+                    counter_key = cat
 
-                idx = zone_counters.get(cat, 0)
-                zone_counters[cat] = idx + 1
+                idx = zone_counters.get(counter_key, 0)
+                zone_counters[counter_key] = idx + 1
                 cols = max(1, int(math.sqrt(idx + 1)))
                 row, col = divmod(idx, cols)
                 offset_x = col * (w + config.min_component_gap_mm + 1.0)
@@ -1107,6 +1324,27 @@ def _init_placements(
                 y = config.edge_clearance_mm + effective_h / 2
             elif edge == "bottom":
                 y = config.board_height_mm - config.edge_clearance_mm - effective_h / 2
+        region = plan_regions.get(region_of.get(comp.source_ref, "")) if plan_regions else None
+        if region is not None and not fixed:
+            box_left, box_top, box_right, box_bottom = _region_box(
+                ComponentPlacement(ref=comp.source_ref, x=x, y=y, region_bounds=tuple(region["bounds"])), config
+            )
+            preferred_edges = constraint_plan.region_edges.get(comp.source_ref) if constraint_plan else None
+            if preferred_edges and not edge_constraint:
+                # Seed a field connector on the board edge its region reaches.
+                distances = {"left": x - box_left, "right": box_right - x, "top": y - box_top,
+                             "bottom": box_bottom - y}
+                nearest = min(preferred_edges, key=lambda name: (distances[name], _EDGE_ORDER.index(name)))
+                if nearest == "left":
+                    x = box_left + effective_w / 2
+                elif nearest == "right":
+                    x = box_right - effective_w / 2
+                elif nearest == "top":
+                    y = box_top + effective_h / 2
+                else:
+                    y = box_bottom - effective_h / 2
+            x = max(box_left + effective_w / 2, min(x, box_right - effective_w / 2))
+            y = max(box_top + effective_h / 2, min(y, box_bottom - effective_h / 2))
         if fixed:
             x = float(fixed["x_mm"])
             y = float(fixed["y_mm"])
@@ -1173,6 +1411,8 @@ def _init_placements(
                 comp, "placement_native_opposite_courtyard_present", None
             ),
             geometry_status=str(getattr(comp, "placement_geometry_status", "estimated") or "estimated"),
+            region_id=region["id"] if region is not None else "",
+            region_bounds=tuple(region["bounds"]) if region is not None else None,
         )
         placements.append(placement)
         placement_by_ref[placement.ref] = placement
@@ -2483,6 +2723,29 @@ def _cost_supplied_constraints(
         maximum = float(affinity["max_distance_mm"])
         if distance > maximum:
             total += (distance - maximum) ** 2 * 5_000.0
+    if constraint_plan.regions:
+        total += _cost_regions(placements, by_ref, config, constraint_plan)
+    return total
+
+
+def _cost_regions(
+    placements: list[ComponentPlacement],
+    by_ref: dict[str, ComponentPlacement],
+    config: PlacementConfig,
+    constraint_plan: _ConstraintPlan,
+) -> float:
+    """Distance outside the authored region (the edge-rule shape), and the region-edge pull of field connectors."""
+    total = 0.0
+    for placement in placements:
+        excess = _region_excess(placement)
+        if excess > 0:
+            total += (excess * excess + excess) * 2_000.0
+    for ref, edges in constraint_plan.region_edges.items():
+        placement = by_ref.get(ref)
+        if placement is None:
+            continue
+        distance = min(max(0.0, _distance_to_edge(placement, edge, config)) for edge in edges)
+        total += distance * distance * 2_000.0
     return total
 
 
@@ -2557,6 +2820,18 @@ def _perturb(
             maximum_dy = min(
                 config.board_height_mm - margin - _effective_dimensions(item)[1] / 2 - item.y for item in group
             )
+            confined = [item for item in group if item.region_bounds is not None]
+            if confined:
+                # A block move keeps every confined member inside its region.
+                boxes = [(item, _region_box(item, config), _effective_dimensions(item)) for item in confined]
+                minimum_dx = max(minimum_dx, *(box[0] + size[0] / 2 - item.x for item, box, size in boxes))
+                maximum_dx = min(maximum_dx, *(box[2] - size[0] / 2 - item.x for item, box, size in boxes))
+                minimum_dy = max(minimum_dy, *(box[1] + size[1] / 2 - item.y for item, box, size in boxes))
+                maximum_dy = min(maximum_dy, *(box[3] - size[1] / 2 - item.y for item, box, size in boxes))
+                if minimum_dx > maximum_dx:
+                    minimum_dx = maximum_dx = 0.0
+                if minimum_dy > maximum_dy:
+                    minimum_dy = maximum_dy = 0.0
             dx = max(minimum_dx, min(dx, maximum_dx))
             dy = max(minimum_dy, min(dy, maximum_dy))
             for item in group:
@@ -2574,11 +2849,16 @@ def _perturb(
         p.y += rng.gauss(0, 8.0)
     elif move_type < 0.9 and len(movable) > 1:
         # Swap two components
-        compatible = [index for index in movable if bool(new[index].parent_ref) == bool(p.parent_ref)]
+        # Parts swap only within one region (every part has region "" without regions).
+        compatible = [
+            index for index in movable
+            if bool(new[index].parent_ref) == bool(p.parent_ref) and new[index].region_id == p.region_id
+        ]
         other = rng.choice(compatible)
         if other != idx:
             new[idx].x, new[other].x = new[other].x, new[idx].x
             new[idx].y, new[other].y = new[other].y, new[idx].y
+            _clamp_into_region(new[other], config)
     else:
         # Rotate
         if not p.rotation_locked:
@@ -2589,6 +2869,7 @@ def _perturb(
     width, height = _effective_dimensions(p)
     p.x = max(margin + width / 2, min(p.x, config.board_width_mm - margin - width / 2))
     p.y = max(margin + height / 2, min(p.y, config.board_height_mm - margin - height / 2))
+    _clamp_into_region(p, config)
 
     return new
 
@@ -2599,7 +2880,10 @@ def _inside_board(
     constraint_plan: _ConstraintPlan | None = None,
 ) -> bool:
     width, height = _effective_dimensions(placement)
-    margin = config.edge_clearance_mm
+    # The edge clearance keeps movable parts off the board edge. A part fixed by the author
+    # (an edge connector whose face must be flush with the edge) only has to lie on the
+    # board; KiCad's copper-to-edge rule still checks its pads.
+    margin = 0.0 if placement.constraint_locked else config.edge_clearance_mm
     inside = (
         placement.x - width / 2 >= margin
         and placement.x + width / 2 <= config.board_width_mm - margin
@@ -2618,6 +2902,32 @@ def _legalize_overlaps(
 ) -> tuple[list[ComponentPlacement], int]:
     """Deterministically move colliding parts to the nearest free location.
 
+    Parts are taken owners first, in reference order. Inside placement regions the
+    free space is bounded, and in reference order the many small parts without an
+    owner (C..., R...) can claim a region before its ICs (U...) and leave no hole
+    large enough for them. When that leaves parts unplaced, the pass is repeated with
+    the largest parts first (connectors pulled to their region edge before them), and
+    the result with fewer unplaced parts is kept. Every placement that legalized in
+    reference order is therefore unchanged, and region-free designs never repeat.
+    """
+    legalized, moved, unresolved = _legalize_overlaps_ordered(state, config, constraint_plan)
+    if unresolved and constraint_plan is not None and constraint_plan.regions:
+        retry, retry_moved, retry_unresolved = _legalize_overlaps_ordered(
+            state, config, constraint_plan, size_first=True)
+        if retry_unresolved < unresolved:
+            return retry, retry_moved
+    return legalized, moved
+
+
+def _legalize_overlaps_ordered(
+    state: list[ComponentPlacement],
+    config: PlacementConfig,
+    constraint_plan: _ConstraintPlan | None = None,
+    *,
+    size_first: bool = False,
+) -> tuple[list[ComponentPlacement], int, int]:
+    """One legalization pass; returns the placements, moved count and unplaced count.
+
     Simulated annealing is a proposal engine, not a packing guarantee.  This
     final legalization pass processes owners before their support parts and
     searches an expanding 0.5 mm grid, preventing a visually plausible result
@@ -2628,6 +2938,13 @@ def _legalize_overlaps(
     step = max(0.5, min(config.min_component_gap_mm, 1.0))
     max_ring = int(math.ceil(max(config.board_width_mm, config.board_height_mm) / step))
 
+    edge_preferred = set(constraint_plan.region_edges) if size_first and constraint_plan else set()
+    unresolved = 0
+
+    def _footprint_area(placement: ComponentPlacement) -> float:
+        width, height = _effective_dimensions(placement)
+        return width * height
+
     ordered = [
         placement
         for _index, placement in sorted(
@@ -2635,6 +2952,8 @@ def _legalize_overlaps(
             key=lambda item: (
                 not item[1].constraint_locked,
                 bool(item[1].parent_ref),
+                item[1].ref not in edge_preferred if size_first else False,
+                -_footprint_area(item[1]) if size_first else 0.0,
                 item[0],
             ),
         )
@@ -2683,9 +3002,17 @@ def _legalize_overlaps(
         if parent is not None and old_parent is not None and not placement.constraint_locked:
             placement.x += parent.x - old_parent.x
             placement.y += parent.y - old_parent.y
+        part_max_ring = max_ring
+        if placement.region_bounds is not None and not placement.constraint_locked:
+            # Search from inside the region, and only as far as the region reaches.
+            _clamp_into_region(placement, config)
+            box = _region_box(placement, config)
+            part_max_ring = int(math.ceil(max(box[2] - box[0], box[3] - box[1], step) / step)) + 1
         desired_x, desired_y = placement.x, placement.y
 
         def is_free() -> bool:
+            if placement.region_bounds is not None and _region_excess(placement) > 1e-9:
+                return False
             if not _inside_board(placement, config, constraint_plan):
                 return False
             edge = (constraint_plan.edges if constraint_plan else {}).get(placement.ref)
@@ -2718,7 +3045,7 @@ def _legalize_overlaps(
         if not is_free():
             found = False
             seen: set[tuple[float, float]] = set()
-            for ring in range(1, max_ring + 1):
+            for ring in range(1, part_max_ring + 1):
                 offsets: list[tuple[int, int]] = []
                 for delta in range(-ring, ring + 1):
                     offsets.extend(((delta, -ring), (delta, ring), (-ring, delta), (ring, delta)))
@@ -2741,10 +3068,11 @@ def _legalize_overlaps(
                 moved += 1
             else:
                 placement.x, placement.y = desired_x, desired_y
+                unresolved += 1
         spatial.add(len(legalized), placement)
         legalized.append(placement)
 
-    return legalized, moved
+    return legalized, moved, unresolved
 
 
 def _constraint_evaluation(
@@ -2825,6 +3153,20 @@ def _constraint_evaluation(
                     }
                 )
 
+    if plan.regions:
+        for placement in state:
+            excess = _region_excess(placement)
+            if excess > 0.001:
+                violations.append(
+                    {
+                        "kind": "placement_region",
+                        "target": placement.ref,
+                        "reason": (
+                            f"Courtyard extends {excess:.2f} mm outside placement region {placement.region_id}."
+                        ),
+                    }
+                )
+
     return {
         "supplied_count": plan.supplied_count,
         "board_dimension_source": plan.board_dimension_source,
@@ -2875,12 +3217,31 @@ def _validate_config(config: PlacementConfig) -> None:
 def _quantize_state(state: list[ComponentPlacement]) -> list[ComponentPlacement]:
     # Score precisely the coordinates that will be published. Fixed positions
     # retain supplied precision, and edge-normal coordinates remain exact.
-    return [
+    quantized = [
         replace(p, x=round(p.x, 2), y=round(p.y, 2))
         if not p.constraint_locked and not p.edge_constrained
         else replace(p)
         for p in state
     ]
+    for p in quantized:
+        if p.region_bounds is not None and not p.constraint_locked and not p.edge_constrained:
+            _quantize_into_region(p)
+    return quantized
+
+
+def _quantize_into_region(placement: ComponentPlacement) -> None:
+    """Rounding to 0.01 mm must not push a courtyard that fitted its region across the boundary."""
+    width, height = _effective_dimensions(placement)
+    left, top, right, bottom = placement.region_bounds
+    rounding = 0.0101  # at most one 0.01 mm step; a real violation is left for the hard-defect check
+    if 0 < left - (placement.x - width / 2) <= rounding:
+        placement.x = math.ceil(round((left + width / 2) * 100, 6)) / 100
+    elif 0 < placement.x + width / 2 - right <= rounding:
+        placement.x = math.floor(round((right - width / 2) * 100, 6)) / 100
+    if 0 < top - (placement.y - height / 2) <= rounding:
+        placement.y = math.ceil(round((top + height / 2) * 100, 6)) / 100
+    elif 0 < placement.y + height / 2 - bottom <= rounding:
+        placement.y = math.floor(round((bottom - height / 2) * 100, 6)) / 100
 
 
 def _placement_rank(
@@ -2999,6 +3360,15 @@ def _topology_relaxed_seed(
                 config.board_height_mm - config.edge_clearance_mm - _effective_dimensions(member)[1] / 2 - member.y
                 for member in family
             )
+            for member in family:
+                if member.region_bounds is None:
+                    continue
+                box = _region_box(member, config)
+                member_width, member_height = _effective_dimensions(member)
+                min_dx = max(min_dx, box[0] + member_width / 2 - member.x)
+                max_dx = min(max_dx, box[2] - member_width / 2 - member.x)
+                min_dy = max(min_dy, box[1] + member_height / 2 - member.y)
+                max_dy = min(max_dy, box[3] - member_height / 2 - member.y)
             if min_dx > max_dx or min_dy > max_dy:
                 continue
             dx = max(min_dx, min(proposed_x, max_dx))
@@ -4023,6 +4393,9 @@ def _refine_interchangeable_connector_slots(
             continue
         signature = _native_slot_geometry_signature(placement)
         group_key = (signature, private_number, shared_map)
+        if placement.region_id:
+            # Connectors trade slots only within one placement region.
+            group_key += (placement.region_id,)
         buckets.setdefault(group_key, []).append(placement)
         private_endpoints[placement.ref] = external
         private_pad_numbers[placement.ref] = private_number
@@ -4106,6 +4479,7 @@ def optimize_placement(
     config: PlacementConfig | None = None,
     specs_dir: str | Path | None = None,
     constraints: list[dict[str, Any]] | None = None,
+    ground_bridges: list[dict[str, Any]] | None = None,
 ) -> dict:
     """Run simulated annealing placement optimizer.
 
@@ -4115,6 +4489,8 @@ def optimize_placement(
         specs_dir: Path to specs/ directory with thermal/SI JSON files.
         constraints: Machine-readable placement/keepout constraints. Routing
             constraints are reported as deferred and never claimed as applied.
+        ground_bridges: The design's declared ground joins. Used only to
+            resolve ``kind: placement_region`` records by ground domain.
 
     Returns:
         {
@@ -4132,7 +4508,7 @@ def optimize_placement(
     if config is None:
         config = PlacementConfig()
     _validate_config(config)
-    config, constraint_plan = _build_constraint_plan(components, config, constraints)
+    config, constraint_plan = _build_constraint_plan(components, config, constraints, ground_bridges)
     _validate_config(config)
 
     specs_path = Path(specs_dir) if specs_dir else None
@@ -4176,8 +4552,9 @@ def optimize_placement(
             },
         }
 
-    if config.strategy == "simple":
-        # Skip optimization, return initial zone-based placement
+    if config.strategy == "simple" or constraint_plan.region_blockers:
+        # Skip optimization, return initial zone-based placement. Regions that
+        # cannot be honoured block the placement; searching would only hide it.
         legalized, moved = _legalize_overlaps(_quantize_state(state), config, constraint_plan)
         return _build_result(
             _quantize_state(legalized),
@@ -4193,7 +4570,7 @@ def optimize_placement(
     # after legalization, so a cheaper but physically worse layout cannot win.
     from .placement_scoring import select_scorer
 
-    native_scorer = select_scorer(config.scoring_backend)
+    native_scorer = select_scorer(config.scoring_backend, has_regions=bool(constraint_plan.regions))
     score = native_scorer or _total_cost
     initial_state = state
     original_baseline, original_baseline_moves = _legalize_overlaps(
@@ -4410,13 +4787,15 @@ def _build_result(
             "height_mm": p.height,
             "geometry_status": p.geometry_status,
         }
+        if p.region_id:
+            placements[p.ref]["region"] = p.region_id
         if p.thermal_dissipation_w > 1.0:
             thermal_warnings.append(f"{p.ref}: {p.thermal_dissipation_w}W dissipation — ensure adequate copper area")
 
     plan = constraint_plan or _ConstraintPlan()
     constraint_evaluation = _constraint_evaluation(state, config, plan)
     label_space_metrics = _reference_label_space_metrics(state, config)
-    return {
+    result = {
         "status": "ok",
         "placements": placements,
         "board_width_mm": config.board_width_mm,
@@ -4471,3 +4850,48 @@ def _build_result(
             ),
         },
     }
+    if plan.region_report is not None or plan.region_blockers:
+        result["placement_regions"] = _region_result(state, plan)
+    return result
+
+
+def _region_result(state: list[ComponentPlacement], plan: _ConstraintPlan) -> dict[str, Any]:
+    """Regions, their members, inferred memberships and what the placement measured against them."""
+    from .placement_regions import measure_domain_separation
+
+    report = dict(plan.region_report or {"regions": [], "blockers": plan.region_blockers})
+    boxes = {
+        placement.ref: _placement_box(placement)
+        for placement in state
+    }
+    outside = sorted(
+        ({"ref": placement.ref, "region": placement.region_id, "excess_mm": round(_region_excess(placement), 3)}
+         for placement in state if _region_excess(placement) > 0.001),
+        key=lambda row: row["ref"],
+    )
+    measured = measure_domain_separation(report.get("domains", []), boxes)
+    regions = []
+    for region in report.get("regions", []):
+        members = [boxes[ref] for ref in region.get("members", []) if ref in boxes]
+        regions.append({
+            **region,
+            "placed_member_extent": (
+                {
+                    "min_x_mm": round(min(box[0] for box in members), 3),
+                    "min_y_mm": round(min(box[1] for box in members), 3),
+                    "max_x_mm": round(max(box[2] for box in members), 3),
+                    "max_y_mm": round(max(box[3] for box in members), 3),
+                }
+                if members else None
+            ),
+        })
+    report["regions"] = regions
+    report["parts_outside_region"] = outside
+    report["measured"] = measured
+    report["status"] = "blocked" if plan.region_blockers or outside else "satisfied"
+    return report
+
+
+def _placement_box(placement: ComponentPlacement) -> tuple[float, float, float, float]:
+    width, height = _effective_dimensions(placement)
+    return (placement.x - width / 2, placement.y - height / 2, placement.x + width / 2, placement.y + height / 2)

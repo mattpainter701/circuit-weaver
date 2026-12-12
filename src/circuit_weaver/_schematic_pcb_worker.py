@@ -164,6 +164,20 @@ def execute(request):
         get_default = getattr(net_settings, "GetDefaultNetclass", None)
         default_class = get_default() if callable(get_default) else net_settings.m_DefaultNetClass
         default_class.SetClearance(pcbnew.FromMM(clearance_mm))
+    netclass = request.get("netclass_defaults") or {}
+    if netclass:
+        net_settings = board.GetDesignSettings().m_NetSettings
+        get_default = getattr(net_settings, "GetDefaultNetclass", None)
+        default_class = get_default() if callable(get_default) else net_settings.m_DefaultNetClass
+        setters = {"track_width_mm": "SetTrackWidth", "via_diameter_mm": "SetViaDiameter",
+                   "via_drill_mm": "SetViaDrill"}
+        for name, value in netclass.items():
+            value = float(value)
+            if name == "hole_clearance_mm":      # a board rule, written to the project file
+                continue
+            if name not in setters or not math.isfinite(value) or value <= 0:
+                raise ValueError(f"Unsupported or invalid default netclass value {name}")
+            getattr(default_class, setters[name])(pcbnew.FromMM(value))
     title_block = board.GetTitleBlock()
     title_block.SetTitle("Prototype PCB - NOT FOR FABRICATION")
     title_block.SetComment(

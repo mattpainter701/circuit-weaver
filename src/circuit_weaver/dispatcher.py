@@ -965,6 +965,58 @@ def _validate_copper_pours(compiled: CompiledDesign) -> list[ValidationMessage]:
     return messages
 
 
+def _placement_region_review(compiled: CompiledDesign) -> dict[str, Any] | None:
+    """Resolve ``kind: placement_region`` records against the placement inventory; ``None`` without them."""
+    from .placement_regions import design_region_review, is_region_record
+
+    constraints = list(getattr(compiled.ir, "pcb_constraints", None) or [])
+    if not any(is_region_record(item) for item in constraints):
+        return None
+    from .placement_pipeline import build_placement_inventory
+
+    inventory = build_placement_inventory(compiled.components)
+    return design_region_review(constraints, inventory.components, getattr(compiled.ir, "ground_bridges", None))
+
+
+def _validate_placement_regions(compiled: CompiledDesign) -> list[ValidationMessage]:
+    """Check placement regions: known domains and parts, on the board, one region per part.
+
+    Errors block placement readiness; a part that spans domains and is not
+    fixed is a warning; every inferred membership is reported.
+    """
+    review = _placement_region_review(compiled)
+    if review is None:
+        return []
+    messages = [
+        ValidationMessage(
+            category="placement_readiness", code=row["code"], level="error", subject=row["subject"],
+            message=row["message"],
+            suggestion=(
+                "Correct the placement_region record or the parts it names; the region is not enforced as written."
+            ),
+        )
+        for row in review["errors"]
+    ]
+    messages.extend(
+        ValidationMessage(
+            category="placement_readiness", code=row["code"], level="warning", subject=row["subject"],
+            message=row["message"],
+            suggestion="Fix the part with kind: placement (x_mm, y_mm, rotation) so it straddles the barrier.",
+        )
+        for row in review["warnings"]
+    )
+    for row in review["inferred"]:
+        how = (f"its support owner {row['owner']}" if row["via"] == "support_owner"
+               else f"shared net(s) {', '.join(row['shared_nets'])}")
+        messages.append(ValidationMessage(
+            category="placement_readiness", code="placement-region-membership-inferred", level="info",
+            subject=row["ref"],
+            message=f"{row['ref']} has no ground evidence; it is confined to region '{row['region']}' through {how}",
+            suggestion="List the part under members of the intended region to make the choice explicit.",
+        ))
+    return messages
+
+
 def _validate_isolation(compiled: CompiledDesign) -> list[ValidationMessage]:
     """Check ``kind: isolation`` records against the design's ground domains.
 
@@ -2213,6 +2265,7 @@ def validate_design(
                 suggestion=issue.suggestion,
             )
         )
+    categories["placement_readiness"].extend(_validate_placement_regions(compiled))
 
     def _has_errors(msgs: list[ValidationMessage]) -> bool:
         return any(m.level == "error" for m in msgs)
@@ -3209,6 +3262,10 @@ def _generate_artifacts_in_place(
         "auto_repaired": repair_actions,
         "summary": pr_summary,
     }
+    region_review = _placement_region_review(compiled)
+    if region_review is not None:
+        # Regions, their members and every inferred membership; placement measures them.
+        placement_ready_payload["placement_regions"] = region_review["summary"]
     placement_ready_path.write_text(json.dumps(placement_ready_payload, indent=2), encoding="utf-8", newline="")
 
     project_name = _validate_project_name(compiled.metadata.get("project", "project"))
@@ -4737,6 +4794,15 @@ def main() -> None:
     build_p.add_argument("--copper-layers", type=int, choices=[2, 4], default=2,
                          help="Number of copper layers (2 or 4; default: 2)")
     build_p.add_argument("--clearance", type=float, help="Explicit default clearance in mm for a new prototype project")
+    build_p.add_argument("--track-width", type=float,
+                         help="Default netclass track width in mm for a new prototype project")
+    build_p.add_argument("--via-diameter", type=float,
+                         help="Default netclass via diameter in mm for a new prototype project")
+    build_p.add_argument("--via-drill", type=float, help="Default netclass via drill in mm for a new prototype project")
+    build_p.add_argument("--net-classes-json",
+                         help="JSON list of named net classes: name, patterns, track_width_mm, ... for a new project")
+    build_p.add_argument("--hole-clearance", type=float,
+                         help="Minimum hole clearance in mm for a new prototype project")
     build_p.add_argument("--minimum-drill", type=float, help="Explicit minimum drill in mm for a new prototype project")
     build_p.add_argument("--overwrite", action="store_true")
     build_p.add_argument(
@@ -4772,6 +4838,8 @@ def main() -> None:
     place_p.add_argument("--design", help="Matching design YAML/JSON supplying component roles and constraints")
     place_p.add_argument("--tidy-references", action="store_true",
                          help="Place readable native reference fields outside component bodies")
+    place_p.add_argument("--references-on-fab", action="store_true",
+                         help="Move reference designators from silkscreen to the fabrication layer (not printed)")
     place_p.add_argument("--overwrite", action="store_true")
     place_p.add_argument("--kicad-python-path", help="Python interpreter with KiCad pcbnew installed")
 
@@ -6187,6 +6255,9 @@ def _main_dispatch(args, log_workflow_step):  # noqa: C901  # large CLI dispatch
             args.schematic, args.output, width_mm=args.width, height_mm=args.height,
             copper_layers=args.copper_layers,
             clearance_mm=args.clearance, minimum_drill_mm=args.minimum_drill,
+            track_width_mm=getattr(args, "track_width", None), via_diameter_mm=getattr(args, "via_diameter", None),
+            via_drill_mm=getattr(args, "via_drill", None), hole_clearance_mm=getattr(args, "hole_clearance", None),
+            net_classes=json.loads(args.net_classes_json) if getattr(args, "net_classes_json", None) else None,
             overwrite=args.overwrite, kicad_python_path=args.kicad_python_path,
             project_root=args.project_root,
             **({"design_spec": _load_spec_file(args.design)} if args.design else {}),
@@ -6256,6 +6327,7 @@ def _main_dispatch(args, log_workflow_step):  # noqa: C901  # large CLI dispatch
             overwrite=args.overwrite, kicad_python_path=args.kicad_python_path,
             design_spec=_load_spec_file(args.design) if args.design else None,
             tidy_references=args.tidy_references,
+            references_on_fab=bool(getattr(args, "references_on_fab", False)),
         )))
         _print_json(result)
         raise SystemExit(0 if result["status"] == "ok" else 1)
@@ -6517,6 +6589,7 @@ def _main_dispatch(args, log_workflow_step):  # noqa: C901  # large CLI dispatch
                 config=cfg,
                 specs_dir=args.specs_dir,
                 constraints=list(compiled.ir.pcb_constraints),
+                ground_bridges=list(getattr(compiled.ir, "ground_bridges", []) or []),
             )
         )
         manifest_refs = set(inventory.references)
@@ -6576,6 +6649,7 @@ def _main_dispatch(args, log_workflow_step):  # noqa: C901  # large CLI dispatch
             config=cfg,
             specs_dir=args.specs_dir,
             constraints=placement_constraints,
+            ground_bridges=list(getattr(compiled.ir, "ground_bridges", []) or []),
         )
         placements = opt_result["placements"]
         if set(placements) != set(inventory.references):

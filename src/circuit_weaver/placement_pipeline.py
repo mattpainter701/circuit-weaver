@@ -451,6 +451,8 @@ def _generate_placement_review_staged(
             config=config,
             specs_dir=specs_dir,
             constraints=constraints,
+            # Bridges matter only to placement regions; omitted when none are declared.
+            **({"ground_bridges": ground_bridges} if ground_bridges else {}),
         )
     )
     placements = optimizer_result.get("placements")
@@ -492,12 +494,14 @@ def _generate_placement_review_staged(
     board_width = float(optimizer_result.get("board_width_mm", 100.0))
     board_height = float(optimizer_result.get("board_height_mm", 80.0))
     # Non-blocking: the proposal stays reviewable, but it must say that ground
-    # domains were not kept apart. Absent for single-domain designs.
+    # domains were not kept apart. Absent for single-domain designs, and when
+    # authored placement regions cover every domain and hold every part.
     domain_finding = ground_domain_placement_finding(
         inventory.components,
         ground_bridges,
         positions={ref: (float(row["x"]), float(row["y"])) for ref, row in placements.items()},
         pcb_constraints=constraints,
+        placement_regions=optimizer_result.get("placement_regions"),
     )
     review_warnings = [domain_finding] if domain_finding else []
     context = build_placement_context(

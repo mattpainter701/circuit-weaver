@@ -537,12 +537,32 @@ def _install_worker_stub(monkeypatch):
     monkeypatch.setitem(sys.modules, "_kicad_worker", SimpleNamespace())
 
 
-def test_repair_rejects_zones_before_routing(monkeypatch):
-    _install_worker_stub(monkeypatch)
-    board = _RouteBoard([], zones=[object()])
+class _Zone:
+    def __init__(self, rule_area):
+        self._rule_area = rule_area
 
-    with pytest.raises(ValueError, match="without zones"):
+    def GetIsRuleArea(self):
+        return self._rule_area
+
+
+def test_repair_rejects_copper_zones_before_routing(monkeypatch):
+    _install_worker_stub(monkeypatch)
+    board = _RouteBoard([], zones=[_Zone(rule_area=False)])
+
+    with pytest.raises(ValueError, match="without copper zones"):
         repair.repair_one(board, _Pcbnew, {})
+
+
+def test_repair_accepts_keepout_rule_areas(monkeypatch):
+    # Keep-out rule areas carry no copper; a link entering one fails the fresh DRC every
+    # candidate must pass. Refusing them made recovery unusable on isolated boards.
+    _install_worker_stub(monkeypatch)
+    board = _RouteBoard([], zones=[_Zone(rule_area=True)])
+
+    with pytest.raises(ValueError) as exc:
+        repair.repair_one(board, _Pcbnew, {}, search_mode="nonsense")
+    assert "zones" not in str(exc.value)
+    assert "search mode" in str(exc.value)
 
 
 @pytest.mark.parametrize("entries,match", [
