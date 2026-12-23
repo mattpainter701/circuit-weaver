@@ -27,6 +27,11 @@ log = logging.getLogger(__name__)
 _DEFAULT_DELAY = 0.5
 
 
+def _lookup_mpn(comp: ComponentDef) -> str:
+    # For inferred passives, comp.mpn identifies the symbol, not the selected part.
+    return comp.source_mpn or comp.mpn or comp.lcsc_pn or ""
+
+
 def _classify_component(comp: ComponentDef) -> str:
     """Classify a component as ic, passive, connector, crystal, or other."""
     prefix = comp.source_ref[:1].upper() if comp.source_ref else ""
@@ -69,7 +74,7 @@ def _extract_ic_specs(comp: ComponentDef, lookup_data: dict | None) -> dict:
     """Extract specs for ICs from API parametric data."""
     specs: dict = {
         "type": _guess_ic_type(comp),
-        "mpn": comp.mpn,
+        "mpn": _lookup_mpn(comp),
     }
     attrs = (lookup_data or {}).get("attributes", {})
     if attrs:
@@ -160,7 +165,7 @@ def harvest_specs(
     for comp in components:
         if not comp.source_ref:
             continue
-        key = comp.mpn or comp.lcsc_pn or comp.value or ""
+        key = _lookup_mpn(comp) or comp.value or ""
         if not key:
             continue
         if key in seen_mpns:
@@ -181,7 +186,7 @@ def harvest_specs(
     specs_count = 0
 
     for comp in unique_components:
-        mpn = comp.mpn or comp.lcsc_pn or ""
+        mpn = _lookup_mpn(comp)
         if not mpn:
             continue
         refs = seen_mpns.get(mpn, [comp.source_ref])

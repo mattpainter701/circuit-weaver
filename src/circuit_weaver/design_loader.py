@@ -142,7 +142,9 @@ def _apply_block_attributes(ir: DesignIR, components: list[ComponentDef]) -> Non
                 primary.footprint = footprint
             if mpn:
                 primary.source_mpn = mpn
-                primary.mpn = mpn
+                # Reopening a hydrated passive must keep the inferred symbol key.
+                if block.ic or block.kind == "template":
+                    primary.mpn = mpn
             if value:
                 primary.value = value
                 primary.source_value = value
