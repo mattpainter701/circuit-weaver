@@ -40,6 +40,25 @@ def test_a_passive_mpn_selects_the_bom_part_without_replacing_the_symbol():
         assert loaded.footprint == saved.footprint
 
 
+def test_enrichment_uses_only_selected_passive_parts_and_preserves_the_symbol():
+    passives = [{"ref": "R1", "value": "1k", "mpn": "PART-R"}, {"ref": "C1", "value": "10nF"}]
+    spec = {"project": "passive-enrichment", "auto_repair": False, "digital": [], "passives": passives}
+    with patch("circuit_weaver.parts_lookup.PartsLookup") as lookup:
+        lookup.return_value.lookup.return_value = {"manufacturer": "Example", "lcsc": "C12345"}
+        original = compile_design_ir(spec, use_kicad=False)
+        lookup.assert_not_called()
+        enriched = compile_design_ir(spec, use_kicad=False, enrich_parts=True)
+
+    lookup.return_value.lookup.assert_called_once_with("PART-R")
+    resistor, capacitor = enriched.components
+    assert resistor.source_mpn == "PART-R"
+    assert resistor.source_manufacturer == "Example"
+    assert resistor.lcsc_pn == "C12345"
+    assert resistor.mpn == original.components[0].mpn
+    assert resistor.pin_tuples() == original.components[0].pin_tuples()
+    assert not capacitor.source_mpn
+
+
 def test_an_explicit_symbol_and_an_mpn_only_component_still_select_parts():
     spec = {
         "passives": [{"ref": "R1", "value": "1k", "ic": "PrecisionR", "mpn": "PART-R"}],

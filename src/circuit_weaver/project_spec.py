@@ -841,6 +841,8 @@ def _resolve_component(
                 passive.source_mpn = str(item.get("mpn") or "").strip()
                 passive.category = section_category
                 _apply_partial_pin_overrides(item, passive)
+                if passive.source_mpn:
+                    _maybe_enrich_component(item, passive, parts_lookup)
                 return [passive]
         print(f"  WARNING: Item in '{section_category}' has no 'type' or 'ic', creating stub")
         return [_make_stub_component("", section_category, ref, reason="No 'type' or 'ic' specified")]
