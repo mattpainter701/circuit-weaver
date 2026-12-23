@@ -838,6 +838,7 @@ def _resolve_component(
             passive = infer_passive_component(ref, value, str(item.get("footprint", "")))
             if passive:
                 passive.source_ref = ref
+                passive.source_mpn = str(item.get("mpn") or "").strip()
                 passive.category = section_category
                 _apply_partial_pin_overrides(item, passive)
                 return [passive]
