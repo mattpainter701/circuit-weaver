@@ -188,14 +188,102 @@ def _findings(rows: Any) -> str:
     return '<ul class="findings">' + "".join(rendered) + "</ul>"
 
 
+def _xy(value: Any) -> tuple[float, float] | None:
+    if (
+        not isinstance(value, (tuple, list))
+        or len(value) != 2
+        or any(type(n) not in (int, float) or not -1e6 < n < 1e6 for n in value)
+    ):
+        return None
+    return float(value[0]), float(value[1])
+
+
+def _bypass_map(section: Mapping[str, Any]) -> tuple[str, set[int]]:
+    """Link pad pairs and their numeric rows, without scripts or external resources."""
+    points = []
+    segments = []
+    for index, item in enumerate(section["measurements"]):
+        if not isinstance(item, Mapping) or item.get("kind") != "bypass_distance":
+            continue
+        p, c = _xy(item.get("pin_xy_mm")), _xy(item.get("capacitor_xy_mm"))
+        value, limit = item.get("observed"), item.get("limit")
+        if not p or not c or not _xy((value, limit)):
+            continue
+        points.extend([p, c])
+        segments.append((limit - value, index, p, c, item))
+    if not segments:
+        return "", set()
+    paths = []
+    contours = section.get("map_contours")
+    for contour in contours if isinstance(contours, list) else []:
+        if not isinstance(contour, list) or len(contour) < 3:
+            continue
+        ring = [point for coord in contour if (point := _xy(coord))]
+        if len(ring) == len(contour):
+            paths.append("M" + "L".join(f"{x:.6f},{y:.6f}" for x, y in ring) + "Z")
+            points.extend(ring)
+    xs, ys = zip(*points)
+    # Uniform scale keeps the distances visually comparable, including on
+    # narrow screens. Coordinates use KiCad's top view with Y increasing down.
+    x0, y0 = min(xs), min(ys)
+    w, h = max(xs) - x0, max(ys) - y0
+    unit = max(w / 950, h / 500, 0.001)
+    width, height = max(w, unit * 440), max(h, unit * 220)
+    left, top = x0 - (width - w) / 2 - 24 * unit, y0 - (height - h) / 2 - 24 * unit
+    board = (
+        f'<path fill="#e7eff3" fill-rule="evenodd" stroke="#8097a5" stroke-width="{unit}" d="{"".join(paths)}"/>'
+        if paths
+        else ""
+    )
+    segments.sort(key=lambda segment: segment[0])
+    closest = {i for _, i, *_ in [s for s in segments if s[-1].get("passed")][:3]}
+    links = []
+    for margin, i, (x, y), (cx, cy), item in reversed(segments):
+        label = f'{item["target"]} → {item.get("capacitor_pad","")}'
+        tooltip = f'{label} · {item.get("net","")} · {item["observed"]:.4f} mm · {margin:+.4f} mm margin'
+        colour = "#ad282a" if not item.get("passed") else "#a35305" if i in closest else "#116761"
+        dx, dy = (cx - x) / unit, (cy - y) / unit
+        tx = max(84 - (x - left) / unit, min(0, (left + width - x) / unit - 38))
+        ty = 32 if (y - top) / unit < 40 else -17
+        links.append(
+            f'<a id="pair-{i}" href="#measure-{i}" class="pair" aria-label="{_text(tooltip)}">'
+            f'<title>{_text(tooltip)}</title><g transform="translate({x} {y}) scale({unit})" color="{colour}">'
+            f'<path d="M0 0 L{dx} {dy}" stroke="transparent" stroke-width="14" stroke-linecap="round"/>'
+            f'<path d="M0 0 L{dx} {dy}" stroke="currentColor" stroke-width="2.5"/>'
+            f'<circle r="4" fill="currentColor" stroke="#fff"/>'
+            f'<rect x="{dx-3.2}" y="{dy-3.2}" width="6.4" height="6.4" fill="white" '
+            'stroke="currentColor" stroke-width="2"/>'
+            f'<g class="callout"><circle r="10" fill="none" stroke="#164ec9" stroke-width="2"/>'
+            f'<rect x="{tx-80}" y="{ty-17}" width="160" height="24" rx="5" fill="#14345a"/>'
+            f'<text x="{tx}" y="{ty}" text-anchor="middle" fill="white" font-size="13">{_text(label[:22])}</text>'
+            "</g></g></a>"
+        )
+    svg = (
+        f'<svg role="group" aria-label="Bypass measurements in board coordinates" '
+        f'viewBox="{left} {top} {width+48*unit} {height+48*unit}">{board}{"".join(links)}</svg>'
+    )
+    return (
+        '<figure class="bypass"><figcaption><strong>Bypass placement</strong> · Top view, Y increases down. '
+        "Select a pair to see its measurement or a pin in the table to locate it here.</figcaption>"
+        '<input type="checkbox" id="enlarge"><label for="enlarge">Enlarge map and scroll</label>'
+        '<div class="map-frame" role="region" aria-label="Placement map" tabindex="0">'
+        + svg
+        + '</div><p>● Supply pad &nbsp; □ Capacitor pad &nbsp; <b style="color:#a35305">Amber</b> marks up to three '
+        'passing pairs with the least margin. <b style="color:#ad282a">Red</b> marks failures. '
+        "Lines show straight distances, independent of trace routing.</p></figure>",
+        {i for _, i, *_ in segments},
+    )
+
+
 def _layout_budgets(section: Any) -> str:
     if not isinstance(section, Mapping):
         return ""
     measurements = section.get("measurements")
     if not isinstance(measurements, list):
         return ""
+    diagram, located = _bypass_map(section)
     rows = []
-    for item in measurements:
+    for index, item in enumerate(measurements):
         if not isinstance(item, Mapping):
             continue
         observed, limit = item.get("observed"), item.get("limit")
@@ -220,17 +308,19 @@ def _layout_budgets(section: Any) -> str:
                 unit,
                 item.get("source", ""),
                 item.get("passed") is True,
+                index,
             )
         )
     if not rows:
         return ""
     rows.sort(key=lambda row: (row[0], row[1].casefold(), row[2].casefold()))
     body = []
-    for margin, target, kind, observed, limit, unit, source, passed in rows:
+    for margin, target, kind, observed, limit, unit, source, passed, index in rows:
+        link = f'<a href="#pair-{index}">{_text(target)}</a>' if index in located else _text(target)
         state = "Within budget" if passed else "Over budget"
         body.append(
-            "<tr>"
-            f"<th scope=\"row\">{_text(target)}</th><td>{_text(kind.replace('_', ' '))}</td>"
+            f'<tr id="measure-{index}">'
+            f"<th scope=\"row\">{link}</th><td>{_text(kind.replace('_', ' '))}</td>"
             f"<td>{_text(_format_measurement(observed, unit))} {_text(unit, '')}</td>"
             f"<td>{_text(_format_measurement(limit, unit))} {_text(unit, '')}</td>"
             f"<td>{_text(_format_measurement(margin, unit))} {_text(unit, '')}</td>"
@@ -238,7 +328,7 @@ def _layout_budgets(section: Any) -> str:
             f"<td><span class=\"status {_status_class(passed)}\">{state}</span></td></tr>"
         )
     return (
-        '<div class="table-wrap"><table><caption>Layout budget measurements, sorted by '
+        diagram + '<div class="table-wrap"><table><caption>Layout budget measurements, sorted by '
         "smallest remaining margin</caption>"
         '<thead><tr><th scope="col">Target</th><th scope="col">Measurement</th>'
         '<th scope="col">Observed</th><th scope="col">Limit</th><th scope="col">Margin</th>'
@@ -379,7 +469,23 @@ code {{ overflow-wrap: anywhere; color: #253d52; }}
 .refs {{ margin: .35rem 0 0 1.25rem; color: #536577; }} .quiet {{ color: #536577; }}
 .notice {{ padding: .8rem 1rem; border-left: 4px solid #9a6b00; background: #fff8e6; }}
 .scope {{ color: #425466; }} footer {{ margin-top: 1.5rem; color: #536577; font-size: .9rem; }}
+.bypass {{ margin: 1.5rem 0; color: #425466; font-size: .92rem; }}
+.bypass label {{ display: inline-block; padding: .55rem .4rem; cursor: pointer; }}
+.bypass .map-frame {{ overflow: auto; max-height: min(65vh,36rem); background: #f7fafb;
+  border: 1px solid #d4e1e7; border-radius: .6rem; }}
+.bypass svg {{ display: block; width: 100%; max-height: min(64vh,34rem); }}
+@media screen {{
+#enlarge:checked ~ .map-frame svg {{ width: max(180%,80rem); max-height: none; }}
+}}
+.bypass .pair {{ cursor: pointer; scroll-margin-top: 40vh; }}
+.bypass .callout {{ visibility: hidden; pointer-events: none; }}
+.pair:is(:target, :hover, :focus) .callout {{ visibility: visible; }}
+.bypass svg:has(.pair:target) .pair:not(:target,:hover,:focus) {{ opacity: .35; }}
+tr:target {{ background: #fff1c8; scroll-margin-top: 25vh; }}
+th a {{ color: #145395; text-underline-offset: 3px; }}
 @media print {{
+.bypass label, #enlarge {{ display: none; }}
+.bypass .map-frame {{ overflow: visible; max-height: none; }}
 .table-wrap {{ overflow: visible; }} body {{ font-size: 9pt; }} tr, .finding {{ break-inside: avoid; }}
 }}
 @media (prefers-reduced-motion: reduce) {{ *, *::before, *::after {{ scroll-behavior: auto !important; }} }}

@@ -247,6 +247,20 @@ def _write_stencil_board(input_path, output_path, pcbnew):
     return removed
 
 
+def _map_contours(outlines, pcbnew):
+    """Return KiCad's tessellated board contours for a bounded review graphic."""
+    contours = []
+    remaining = 20000
+    for index in range(outlines.OutlineCount()):
+        for hole in range(-1, outlines.HoleCount(index)):
+            chain = outlines.COutline(index) if hole == -1 else outlines.CHole(index, hole)
+            remaining -= chain.PointCount()
+            if remaining < 0:
+                return []
+            contours.append([_xy(chain.CPoint(i), pcbnew) for i in range(chain.PointCount())])
+    return contours
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     if len(argv) not in (2, 3):
@@ -267,6 +281,12 @@ def main(argv=None):
                 result["profile_error"] = "KiCad cannot build a valid board polygon from Edge.Cuts"
         except (RuntimeError, AttributeError, TypeError) as exc:
             result["profile_error"] = f"Native outline validation unavailable: {exc}"
+        if not result.get("profile_error"):
+            try:
+                result["map_contours"] = _map_contours(outlines, pcbnew)
+            except (RuntimeError, AttributeError, TypeError, ValueError, IndexError):
+                # A missing preview must not invalidate numeric rule evidence.
+                result["map_contours"] = []
     if len(argv) == 3:
         result["dnp_paste_removed"] = _write_stencil_board(argv[0], argv[2], pcbnew)
     with open(argv[1], "w", encoding="utf-8", newline="\n") as stream:

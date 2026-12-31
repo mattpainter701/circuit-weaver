@@ -153,3 +153,36 @@ def test_absent_sections_are_reported_without_inventing_checks():
     assert "No check sections were supplied." in output
     assert "No findings were reported" in output
     assert "Not run" not in output
+
+
+def test_linked_placement_map_uses_escaped_labels_and_safe_svg_coordinates():
+    report = {
+        "checks": {
+            "layout": {
+                "passed": True,
+                "measurements": [
+                    {
+                        "kind": "bypass_distance",
+                        "target": "U1.1",
+                        "observed": 1.25,
+                        "limit": 2,
+                        "unit": "mm",
+                        "pin_xy_mm": [0, 1],
+                        "capacitor_xy_mm": [1.25, 1],
+                        "net": '"><script>x</script>',
+                        "capacitor_pad": "C2.1",
+                        "passed": True,
+                    }
+                ],
+                "map_contours": [[[0, 0], [0, 5], [10, 5], [10, 0]]],
+            }
+        }
+    }
+    output = render_preflight(report)
+    assert 'href="#measure-0"' in output and 'id="measure-0"' in output
+    assert 'href="#pair-0"' in output and 'id="pair-0"' in output
+    assert 'fill-rule="evenodd"' in output and "Enlarge map" in output
+    assert "<script" not in output and "&lt;script&gt;" in output
+    report["checks"]["layout"]["measurements"][0]["pin_xy_mm"] = ['1" onload="bad', 0]
+    output = render_preflight(report)
+    assert 'href="#pair-' not in output and "onload=" not in output

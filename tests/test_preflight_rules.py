@@ -131,3 +131,15 @@ def test_require_positive_fitted_evidence_and_literal_values():
     geometry["paste"] = []
     assert not audit_rules(geometry, {"bypass": [_bypass()]})["passed"]
     assert not audit_rules(geometry, {"routes": [{"net": "REFCLK", "max_vias": None}]})["passed"]
+
+
+def test_map_keeps_exact_pair_coordinates_return_and_native_pad():
+    board = _geometry()
+    board["map_contours"] = [[[0, 0], [0, 100], [40, 40]]]
+    board["pads"][0]["uuid"] = "land1"
+    report = audit_rules(board, {"bypass": [_bypass()]})
+    assert report["map_contours"] == board["map_contours"]
+    pair = report["measurements"][0]
+    assert pair["pin_xy_mm"] == [10, 10] and pair["capacitor_xy_mm"] == [12, 10]
+    assert pair["capacitor_pad"] == "C1.1" and pair["pad_uuid"] == "land1"
+    assert pair["return_net"] == "GND" and pair["net"] == "3V3"

@@ -224,7 +224,7 @@ def audit_rules(geometry: dict[str, Any], plan: dict[str, Any]) -> dict[str, Any
             )
             continue
 
-        eligible: list[tuple[float, str]] = []
+        eligible: list[tuple[float, str, dict[str, Any]]] = []
         for cap_ref in rule["capacitors"]:
             if population.get(cap_ref) != [False] or cap_ref == rule["ref"]:
                 continue
@@ -241,7 +241,7 @@ def audit_rules(geometry: dict[str, Any], plan: dict[str, Any]) -> dict[str, Any
                 continue
             capacitor_pad = candidate_pads[0]
             distance = math.hypot(capacitor_pad["x"] - target["x"], capacitor_pad["y"] - target["y"])
-            eligible.append((distance, cap_ref))
+            eligible.append((distance, cap_ref, capacitor_pad))
         if not eligible:
             findings.append(
                 _finding(
@@ -263,8 +263,7 @@ def audit_rules(geometry: dict[str, Any], plan: dict[str, Any]) -> dict[str, Any
                 }
             )
             continue
-        eligible.sort()
-        distance, cap_ref = eligible[0]
+        distance, cap_ref, cap_pad = min(eligible, key=lambda pair: pair[:2])
         passed = distance <= rule["max_mm"]
         measurements.append(
             {
@@ -274,6 +273,12 @@ def audit_rules(geometry: dict[str, Any], plan: dict[str, Any]) -> dict[str, Any
                 "limit": rule["max_mm"],
                 "unit": "mm",
                 "source": f"{target_id} to {cap_ref} same-net pad",
+                "net": rule["net"],
+                "return_net": rule["return_net"],
+                "pad_uuid": target.get("uuid", ""),
+                "capacitor_pad": f"{cap_ref}.{cap_pad['pin']}",
+                "pin_xy_mm": [target["x"], target["y"]],
+                "capacitor_xy_mm": [cap_pad["x"], cap_pad["y"]],
                 "passed": passed,
             }
         )
@@ -349,4 +354,7 @@ def audit_rules(geometry: dict[str, Any], plan: dict[str, Any]) -> dict[str, Any
 
     counts["measurements"] = len(measurements)
     counts["passed_measurements"] = sum(bool(item["passed"]) for item in measurements)
-    return {"passed": not findings, "counts": counts, "findings": findings, "measurements": measurements}
+    result = {"passed": not findings, "counts": counts, "findings": findings, "measurements": measurements}
+    if bypass and geometry.get("map_contours"):
+        result["map_contours"] = geometry["map_contours"]
+    return result

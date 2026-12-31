@@ -70,6 +70,8 @@ Author limits from the design requirements. The values below illustrate the JSON
 
 Use exact net and reference names. Name the actual capacitor candidates for each supply pin. Each eligible candidate must be fitted, have two numbered pads across the named supply and return, and match the optional literal value. The tool measures the shortest straight-line pad-centre distance to a qualified supply pad before rounding. If several lands share a pin number, add `"pad_uuid"` with the chosen native pad UUID from the PCB. Check the selected land against the package drawing.
 
+The offline report plots each measured pair in KiCad's top-view coordinates. Select a pin in the budget table to locate it on the map, or a pair on the map to go to its measurement. Use **Enlarge map and scroll** on smaller screens. The lines join pad centres. They do not follow the routed traces. The background outline is omitted when KiCad cannot provide bounded preview geometry.
+
 Route rules accept a maximum track length, a maximum via count, or both. Length sums all routed tracks and arcs on the net, excluding via barrels. A missing or zero-length route fails. These limits screen geometry. They do not prove connectivity, shortest path, loop inductance, signal integrity, return continuity or isolation.
 
 ## Python and MCP
