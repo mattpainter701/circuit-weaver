@@ -95,6 +95,7 @@ def audit_assembly(
     *,
     hand_fit: Path | None = None,
     invert_y: bool = False,
+    check_values: bool = False,
 ) -> dict[str, Any]:
     """Compare PCB footprints, grouped BOM, CPL, and optional hand-fit list.
 
@@ -181,6 +182,7 @@ def audit_assembly(
                 "y": y,
                 "angle": angle,
                 "layer": normalized_layer,
+                "value": value.strip(),
                 "package": str(fp[1]) if len(fp) > 1 else "",
             }
         if missing_board_refs:
@@ -194,6 +196,9 @@ def audit_assembly(
         package_mismatches: set[str] = set()
         package_col = next((h for h in bom_headers if h.casefold() == "footprint"), "")
         val_col = next((h for h in bom_headers if h.casefold() in {"comment", "value", "part"}), "")
+        if check_values:
+            val_col = _column(bom_headers, "Value", "Comment", "Part")
+        value_mismatches: set[str] = set()
         bom_dnp_refs: set[str] = set()
         for row in bom_rows:
             refs = _designators(row.get(bom_designator_col, ""))
@@ -203,6 +208,9 @@ def audit_assembly(
                 bom_refs.append(ref)
                 if val_col and row[val_col].strip().casefold().startswith(("dnp", "dnf", "do not populate")):
                     bom_dnp_refs.add(ref)
+                if check_values and ref in footprints:
+                    if not row[val_col].strip() or row[val_col].strip() != footprints[ref]["value"]:
+                        value_mismatches.add(ref)
                 if package_col and ref in footprints:
                     specified = row[package_col].strip().casefold()
                     actual = footprints[ref]["package"].casefold()
@@ -273,6 +281,8 @@ def audit_assembly(
                 extra,
                 "BOM designators are DNP, excluded, hand-fit, or absent from the eligible PCB assembly inventory.",
             )
+        if value_mismatches:
+            add("bom_value_mismatch", value_mismatches, "BOM value is empty or differs from the PCB value.")
         if package_mismatches:
             add("bom_footprint_mismatch", package_mismatches, "BOM footprint differs from the board package.")
         if bom_dnp_refs:
@@ -314,6 +324,7 @@ def audit_assembly(
                     "cpl_coordinate_mismatch",
                     [ref],
                     "CPL midpoint differs from the PCB footprint anchor after auxiliary-origin adjustment. "
+                    f"Expected ({expected_x:.4f}, {expected_y:.4f}) mm, found ({x:.4f}, {y:.4f}) mm. "
                     "Confirm the package-specific origin and configured Y-axis handling.",
                     "warning",
                 )
@@ -323,7 +334,8 @@ def audit_assembly(
                 add(
                     "cpl_rotation_mismatch",
                     [ref],
-                    "CPL rotation differs from the PCB footprint by more than 0.2 degrees.",
+                    "CPL rotation differs from the PCB footprint by more than 0.2 degrees. "
+                    f"Expected {f['angle']:.3f}, found {rotation:.3f}.",
                     "warning",
                 )
         report_counts = {

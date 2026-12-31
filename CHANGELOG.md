@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- [Preflight a PCB](docs/preflight-pcb.md) against assembly files, Gerbers, drill slots, stencil openings and layout limits. Review results offline, compare literal BOM values and optionally remove DNP paste during verified export. UART pairing now distinguishes serial ports from Ethernet and CAN transmit signals.
+
 - Check a machine-assembly BOM and placement file against the actual PCB with [audit-assembly](docs/assembly-audit.md). Find missing, duplicate, misplaced and intentionally unpopulated references before sending files for assembly.
 
 - Analyze imported KiCad 10 boards with named nets and read Altium manufacturing sets with inner planes and split drill files. Circuit Weaver reports unavailable profile dimensions explicitly and omits KiCad history snapshots from import.

@@ -13,6 +13,7 @@ import pytest
 from circuit_weaver.drc_runner import _kicad_cli_path
 from circuit_weaver.fabrication_export import GerberExportError, export_gerbers_archive
 from circuit_weaver.kicad_bridge import find_kicad_python
+from circuit_weaver.pcb_preflight import preflight_pcb
 
 
 def _manifest(layers: int = 2, *, omit_copper: int | None = None) -> dict:
@@ -189,3 +190,115 @@ def test_native_kicad_export_archives_real_fixture_layers_and_drill(tmp_path):
         )
     assert Path(str(result["zip"])).is_file()
     assert board.read_bytes() and hashlib.sha256(board.read_bytes()).hexdigest() == digest
+
+
+@pytest.mark.skip_category("optional-tool")
+def test_native_dnp_stencil_export_preflights_zip_and_rejects_corrupt_plot(tmp_path):
+    native_python = find_kicad_python()
+    cli = _kicad_cli_path()
+    footprint_roots = [Path(os.getenv("KICAD_FOOTPRINT_DIR", "/usr/share/kicad/footprints"))]
+    footprint_roots += [
+        Path("C:/Program Files/KiCad/10.0/share/kicad/footprints"),
+        Path("/usr/share/kicad/footprints"),
+        Path("/usr/local/share/kicad/footprints"),
+    ]
+    footprint_root = next((root for root in footprint_roots if (root / "Resistor_SMD.pretty").is_dir()), None)
+    if not native_python or not cli or footprint_root is None:
+        pytest.skip("KiCad 10 integration requires its Python, CLI and standard footprints")
+
+    python_version = subprocess.run(
+        [native_python, "-c", "import pcbnew; print(pcbnew.GetBuildVersion())"],
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    cli_version = subprocess.run([cli, "version"], capture_output=True, text=True, timeout=15, check=False)
+    if (
+        python_version.returncode != 0
+        or not python_version.stdout.strip().startswith("10.")
+        or cli_version.returncode != 0
+        or "10." not in (cli_version.stdout + cli_version.stderr)
+    ):
+        pytest.skip("Native DNP integration is pinned to KiCad 10")
+
+    board = tmp_path / "native_dnp_rc.kicad_pcb"
+    fixture = Path(__file__).parent / "fixtures" / "make_basic_pcbs.py"
+    generated = subprocess.run(
+        [native_python, str(fixture), str(footprint_root), str(board), "rc"],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert generated.returncode == 0, generated.stdout + generated.stderr
+
+    mark_dnp = tmp_path / "mark_dnp.py"
+    mark_dnp.write_text(
+        """import pcbnew, sys
+board = pcbnew.LoadBoard(sys.argv[1])
+resistor = next(fp for fp in board.GetFootprints() if fp.GetReference() == 'R1')
+capacitor = next(fp for fp in board.GetFootprints() if fp.GetReference() == 'C1')
+resistor.SetDNP(True)
+capacitor.SetDNP(False)
+if not pcbnew.SaveBoard(sys.argv[1], board):
+    raise RuntimeError('could not save DNP test board')
+""",
+        encoding="utf-8",
+    )
+    marked = subprocess.run(
+        [native_python, str(mark_dnp), str(board)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert marked.returncode == 0, marked.stdout + marked.stderr
+    digest = hashlib.sha256(board.read_bytes()).hexdigest()
+
+    result = export_gerbers_archive(
+        board,
+        tmp_path / "delivery",
+        kicad_cli=cli,
+        expected_board_sha256=digest,
+        omit_dnp_paste=True,
+    )
+    assert result["omit_dnp_paste"] is True
+    assert result["dnp_openings_removed"] > 0
+    archive_path = Path(str(result["zip"]))
+    with zipfile.ZipFile(archive_path) as archive:
+        members = set(archive.namelist())
+        manifest_name = next(name for name in members if name.casefold().endswith(".gbrjob"))
+        manifest = json.loads(archive.read(manifest_name))
+        paste_files = {
+            row["FileFunction"]: row["Path"]
+            for row in manifest["FilesAttributes"]
+            if isinstance(row, dict) and isinstance(row.get("FileFunction"), str)
+        }
+        assert {"SolderPaste,Top", "SolderPaste,Bot"} <= paste_files.keys()
+        assert all(paste_files[role] in members for role in ("SolderPaste,Top", "SolderPaste,Bot"))
+
+    report = preflight_pcb(board, fabrication=archive_path, kicad_cli=cli, kicad_python_path=native_python)
+    assert report["passed"], report["findings"]
+    assert report["checks"]["stencil"]["passed"]
+    assert report["checks"]["stencil"]["counts"]["dnp_openings_removed"] == result["dnp_openings_removed"]
+    stencil_counts = report["checks"]["stencil"]["counts"]
+    assert {"top", "bottom"} <= stencil_counts["expected"].keys()
+    assert stencil_counts["actual"]["top"].get("C1") == 2
+    assert "R1" not in stencil_counts["actual"]["top"]
+    assert hashlib.sha256(board.read_bytes()).hexdigest() == digest
+
+    corrupted = tmp_path / "corrupted-fabrication.zip"
+    top_paste = paste_files["SolderPaste,Top"]
+    with zipfile.ZipFile(archive_path) as source, zipfile.ZipFile(corrupted, "w", zipfile.ZIP_DEFLATED) as target:
+        for name in source.namelist():
+            payload = source.read(name)
+            if name == top_paste:
+                text = payload.decode("ascii")
+                assert "M02*" in text
+                payload = text.replace("M02*", "G04 altered integration plot*\nM02*", 1).encode("ascii")
+            target.writestr(name, payload)
+    rejected = preflight_pcb(board, fabrication=corrupted, kicad_cli=cli, kicad_python_path=native_python)
+    assert not rejected["passed"]
+    assert any(finding["code"] == "plot_mismatch" for finding in rejected["findings"])
+    assert hashlib.sha256(board.read_bytes()).hexdigest() == digest

@@ -97,6 +97,7 @@ Verification is conservative: a capability only claims the evidence level its pu
 | `adopt` | experimental | CLI: `adopt`; Python: `circuit_weaver.project_workflow:adopt_project`; MCP: `adopt_project`; Skill: `circuit-weaver` | not applicable (operational) | `command-contract` | 0.38.0 |
 | `library-bundle` | experimental | CLI: `library-bundle`; Python: `circuit_weaver.library_bundle:plan_library_bundle`; MCP: `plan_library_bundle; apply_library_bundle`; Skill: `circuit-weaver` | not applicable (operational) | `command-contract` | 0.38.0 |
 | `audit-assembly` | review_only | CLI: `audit-assembly`; Python: `circuit_weaver.assembly_audit:audit_assembly` | `static-parse` → `static-parse` | `command-contract`, `static-parse` | unreleased |
+| `preflight-pcb` | review_only | CLI: `preflight-pcb`; Python: `circuit_weaver.pcb_preflight:preflight_pcb`; MCP: `preflight_board` | `static-parse` → `static-parse` | `command-contract`, `static-parse`, `external-tool`, `user-supplied` | unreleased |
 | `export-jlcpcb` | review_only | CLI: `export-jlcpcb`; Skill: `circuit-weaver` | `static-parse` → `static-parse` | `command-contract`, `static-parse` | 0.32.1 |
 | `export-gerbers` | review_only | CLI: `export-gerbers`; Skill: `circuit-weaver` | `static-parse` → `static-parse` | `command-contract`, `static-parse` | 0.32.1 |
 | `cost-bom` | experimental | CLI: `cost-bom`; Skill: `circuit-weaver` | `static-parse` → `static-parse` | `command-contract`, `static-parse` | 0.32.1 |
