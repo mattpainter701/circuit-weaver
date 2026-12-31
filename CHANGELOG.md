@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Check a machine-assembly BOM and placement file against the actual PCB with [audit-assembly](docs/assembly-audit.md). Find missing, duplicate, misplaced and intentionally unpopulated references before sending files for assembly.
+
 - Analyze imported KiCad 10 boards with named nets and read Altium manufacturing sets with inner planes and split drill files. Circuit Weaver reports unavailable profile dimensions explicitly and omits KiCad history snapshots from import.
 - Run native ERC, DRC, and schematic parity on a KiCad import and export routing-only PNGs for review. [Imported board verification](docs/imported-board-verification.md)
 
