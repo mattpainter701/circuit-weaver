@@ -381,6 +381,38 @@ def _derived_review_board(components: list[ComponentDef], config: PlacementConfi
     return (width, height)
 
 
+def _constraint_board_size(raw: dict[str, Any]) -> tuple[float | None, float | None]:
+    """Return the (width, height) one board-outline constraint declares, if any."""
+    target = _constraint_target(raw).lower()
+    nested = raw.get("board") if isinstance(raw.get("board"), dict) else {}
+    width = _finite_number(
+        raw.get("board_width_mm", nested.get("width_mm", raw.get("width_mm") if target in _BOARD_TARGETS else None))
+    )
+    height = _finite_number(
+        raw.get(
+            "board_height_mm", nested.get("height_mm", raw.get("height_mm") if target in _BOARD_TARGETS else None)
+        )
+    )
+    return width, height
+
+
+def board_dimensions_from_constraints(constraints: Any) -> tuple[float | None, float | None]:
+    """Return the board outline declared by design ``pcb_constraints``.
+
+    Later declarations override earlier ones, exactly as placement applies
+    them. Either value is ``None`` when no constraint declares it.
+    """
+    width: float | None = None
+    height: float | None = None
+    for raw in constraints if isinstance(constraints, list) else ():
+        if not isinstance(raw, dict) or not _is_board_dimension_constraint(raw):
+            continue
+        candidate_width, candidate_height = _constraint_board_size(raw)
+        width = candidate_width if candidate_width is not None else width
+        height = candidate_height if candidate_height is not None else height
+    return width, height
+
+
 def _board_dimensions(
     config: PlacementConfig,
     constraints: list[dict[str, Any]],
@@ -392,19 +424,7 @@ def _board_dimensions(
         if not isinstance(raw, dict) or not _is_board_dimension_constraint(raw):
             continue
         target = _constraint_target(raw).lower()
-        nested = raw.get("board") if isinstance(raw.get("board"), dict) else {}
-        candidate_width = _finite_number(
-            raw.get(
-                "board_width_mm",
-                nested.get("width_mm", raw.get("width_mm") if target in _BOARD_TARGETS else None),
-            )
-        )
-        candidate_height = _finite_number(
-            raw.get(
-                "board_height_mm",
-                nested.get("height_mm", raw.get("height_mm") if target in _BOARD_TARGETS else None),
-            )
-        )
+        candidate_width, candidate_height = _constraint_board_size(raw)
         if candidate_width is not None:
             width = candidate_width
         if candidate_height is not None:

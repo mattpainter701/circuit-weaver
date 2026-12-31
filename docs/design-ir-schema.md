@@ -80,6 +80,9 @@ class DesignIR:
     external_pullups: list[dict[str, Any]]
     # Off-board pull-ups the design relies on (see below)
 
+    ground_bridges: list[dict[str, Any]]
+    # Deliberate joins between ground domains (see below)
+
     components_db: str      # project-local part registry, as authored
     source_path: str        # runtime only: where the spec was loaded from
 ```
@@ -201,6 +204,24 @@ synthesized pull-ups by `auto_repair`. The declaration is itself validated:
 
 Entries without `provided_by`, with an empty `nets` list, or with unknown keys
 are rejected when the spec is normalized.
+
+## Ground Bridges (`ground_bridges`)
+
+Each differently named ground net is a separate ground domain. Validation
+reports any part that joins two of them (`ground-domain-bridge`), and automatic
+decoupling never does. When the design joins grounds on purpose, for example
+with a net tie or a safety capacitor across an isolation barrier, declare it:
+
+```yaml
+ground_bridges:
+  - nets: [GND, GND_ISO]                                   # two or more nets
+    reason: "Safety capacitor across the isolation barrier" # required
+```
+
+Declared nets are treated as one domain, and each declaration is reported as
+`ground-bridge-declared` (info) in every validation run. A declaration naming a
+net that no part uses is an error. Entries with fewer than two nets, without
+`reason`, or with unknown keys are rejected when the spec is normalized.
 
 ## Compilation
 

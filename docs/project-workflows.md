@@ -71,6 +71,13 @@ circuit-weaver resume <project> --execute --json
 circuit-weaver workflow cancel <project> --json
 ```
 
+The `build` stage takes the board outline from `board_width_mm` and
+`board_height_mm` in `--options-json`. When either is omitted, it uses the board
+outline declared in the design's `pcb_constraints` (for example
+`{kind: placement, target: board, width_mm: 50, height_mm: 40}`). Options
+override the spec. Without either source, `build` stops with
+`dimensions_required`.
+
 `workflow resume` executes the verified saved plan from its first incomplete
 stage. The legacy top-level `resume` command prints a plan by default and runs
 it only with `--execute`. Call `workflow plan` for a non-executing plan. A

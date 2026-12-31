@@ -27,12 +27,14 @@ _CANONICAL_KEYS = {
     "approved_overrides",
     "pcb_constraints",
     "external_pullups",
+    "ground_bridges",
 }
 # Spec keys that steer how parts are resolved rather than describing blocks.
 # ``_source_path`` is runtime-only: loaders record where the spec file lives so
 # relative ``components_db`` paths resolve against it. It is never serialized.
 _RESOLUTION_KEYS = ("components_db", "_source_path")
 _EXTERNAL_PULLUP_KEYS = {"nets", "provided_by", "rail", "reference"}
+_GROUND_BRIDGE_KEYS = {"nets", "reason"}
 _BLOCK_KINDS = {"template", "component"}
 _INTERFACE_DIRECTIONS = {"input", "output", "bidirectional", "passive"}
 _POWER_DIRECTIONS = {"source", "load", "bidirectional"}
@@ -253,6 +255,10 @@ class DesignIR:
     # I2C/SMBus pull-ups of a plug-in module). Validators treat these nets as
     # satisfied but report each assumption; see ``_normalize_external_pullups``.
     external_pullups: list[dict[str, Any]] = field(default_factory=list)
+    # Deliberate connections between distinct ground domains (a net tie, a
+    # safety capacitor across an isolation barrier). Validation rejects any
+    # other part that joins two grounds; see ``_normalize_ground_bridges``.
+    ground_bridges: list[dict[str, Any]] = field(default_factory=list)
     # Project-local part registry (as authored) and the spec file location
     # used to resolve it. ``source_path`` is runtime-only.
     components_db: str = ""
@@ -319,6 +325,43 @@ def _normalize_external_pullups(raw: Any) -> list[dict[str, Any]]:
             if value:
                 entry[optional] = value
         normalized.append(entry)
+    return normalized
+
+
+def _normalize_ground_bridges(raw: Any) -> list[dict[str, Any]]:
+    """Normalize ``ground_bridges`` declarations, failing closed on ambiguity.
+
+    Each entry names ground domains the design joins on purpose and why::
+
+        ground_bridges:
+          - nets: [GND, GND_ISO]
+            reason: Safety capacitor across the isolation barrier
+
+    A declaration without ``reason`` is rejected: joining two ground domains
+    must be attributable, otherwise it would silently disable a safety check.
+    """
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise TypeError("ground_bridges must be a list of {nets, reason} entries")
+    normalized: list[dict[str, Any]] = []
+    for index, item in enumerate(raw):
+        if not isinstance(item, dict):
+            raise TypeError(f"ground_bridges[{index}] must be a mapping")
+        unknown = sorted(set(item) - _GROUND_BRIDGE_KEYS)
+        if unknown:
+            valid = ", ".join(sorted(_GROUND_BRIDGE_KEYS))
+            raise ValueError(f"ground_bridges[{index}] has unknown key(s) {', '.join(unknown)}. Expected: {valid}")
+        nets_raw = item.get("nets")
+        if not isinstance(nets_raw, list):
+            raise ValueError(f"ground_bridges[{index}].nets must be a list of at least two net names")
+        nets = list(dict.fromkeys(str(net).strip() for net in nets_raw))
+        if len(nets) < 2 or any(not net for net in nets):
+            raise ValueError(f"ground_bridges[{index}].nets must name at least two different, non-empty nets")
+        reason = str(item.get("reason") or "").strip()
+        if not reason:
+            raise ValueError(f"ground_bridges[{index}] must state reason (why these grounds are joined)")
+        normalized.append({"nets": nets, "reason": reason})
     return normalized
 
 
@@ -406,7 +449,10 @@ def _normalize_block(raw: dict[str, Any], *, default_section: str, index: int) -
         # (pin_map, pin_nets_extra, power_pins_extra, no_connects,
         # pinout_verified). Stash any of these in params so they round-
         # trip through the canonical IR and reach _resolve_component.
+        # An explicit ``footprint`` must reach passive inference too, or a
+        # bare R/C/L silently falls back to its default package.
         _COMPONENT_PIN_OVERRIDES = (
+            "footprint",
             "pin_map",
             "pin_nets_extra",
             "power_pins_extra",
@@ -558,6 +604,7 @@ def normalize_design_spec(spec: dict[str, Any]) -> DesignIR:
         ],
         operating_cases=operating_cases,
         external_pullups=_normalize_external_pullups(_outer_or_inner("external_pullups")),
+        ground_bridges=_normalize_ground_bridges(_outer_or_inner("ground_bridges")),
         components_db=str(_outer_or_inner("components_db") or "").strip(),
         source_path=str(_outer_or_inner("_source_path") or "").strip(),
     )
@@ -604,6 +651,8 @@ def design_ir_to_spec(ir: DesignIR) -> dict[str, Any]:
     spec["pcb_constraints"] = [copy.deepcopy(item) for item in ir.pcb_constraints]
     if ir.external_pullups:
         spec["external_pullups"] = copy.deepcopy(ir.external_pullups)
+    if ir.ground_bridges:
+        spec["ground_bridges"] = copy.deepcopy(ir.ground_bridges)
     if ir.components_db:
         spec["components_db"] = ir.components_db
     if ir.operating_cases is not None:

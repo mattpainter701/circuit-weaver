@@ -57,13 +57,14 @@ Python callers can use `circuit_weaver.library_access.audit_library_access`. The
 Validate a canonical or legacy design spec.
 
 ```bash
-circuit-weaver validate <spec.yaml> [--strict] [--enrich-parts]
+circuit-weaver validate <spec.yaml> [--strict] [--enrich-parts] [--json]
 ```
 
 | Flag | Description |
 |-|-|
 | `--strict` | Treat warnings as errors (production gate) |
 | `--enrich-parts` | Query LCSC/DigiKey to fill missing part data before validation |
+| `--json` | Print the report as one JSON document, even on a color terminal. With `--detailed-score` or `--enhanced`, their results are added under `detailed_score` and `cross_reference` |
 
 **Exit codes:** 0 = valid, 2 = validation errors found.
 

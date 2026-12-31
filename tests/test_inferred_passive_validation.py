@@ -61,3 +61,36 @@ def test_zigbee_v3_inferred_passive_preserves_value_footprint_and_pin_nets():
     assert capacitor.footprint == "Capacitor_SMD:C_0402_1005Metric"
     assert capacitor.pin_nets == {"1": "V3_U2", "2": "GND"}
     assert not _validate_block_definitions(compiled.ir)[0]
+
+
+def test_explicit_passive_footprint_wins_over_the_default_package():
+    passives = [
+        {"ref": "R1", "value": "1k", "footprint": "Resistor_SMD:R_1206_3216Metric",
+         "pin_nets_extra": {"1": "LINE_A", "2": "LINE_B"}},
+        {"ref": "C1", "value": "1uF", "footprint": "Capacitor_SMD:C_1206_3216Metric",
+         "pin_nets_extra": {"1": "LINE_A", "2": "GND"}},
+        {"ref": "L1", "value": "10uH", "footprint": "Inductor_SMD:L_1210_3225Metric",
+         "pin_nets_extra": {"1": "LINE_A", "2": "LINE_B"}},
+    ]
+    compiled = _compile({"passives": passives})
+    components = {component.source_ref: component for component in compiled.components}
+
+    assert components["R1"].footprint == "Resistor_SMD:R_1206_3216Metric"
+    assert components["C1"].footprint == "Capacitor_SMD:C_1206_3216Metric"
+    assert components["L1"].footprint == "Inductor_SMD:L_1210_3225Metric"
+    # The canonical IR records the authored package, not the default one.
+    bindings = {block.ref: block.part_bindings.get("footprint") for block in compiled.ir.blocks}
+    assert bindings["R1"] == "Resistor_SMD:R_1206_3216Metric"
+
+
+def test_package_size_in_value_maps_every_passive_kind():
+    passives = [
+        {"ref": "L1", "value": "4.7uH 0603", "pin_nets_extra": {"1": "SW_A", "2": "SW_B"}},
+        {"ref": "L2", "value": "2.2uH 1210", "pin_nets_extra": {"1": "SW_A", "2": "SW_B"}},
+        {"ref": "C1", "value": "22uF 1210", "pin_nets_extra": {"1": "SW_B", "2": "GND"}},
+    ]
+    components = {component.source_ref: component for component in _compile({"passives": passives}).components}
+
+    assert components["L1"].footprint == "Inductor_SMD:L_0603_1608Metric"
+    assert components["L2"].footprint == "Inductor_SMD:L_1210_3225Metric"
+    assert components["C1"].footprint == "Capacitor_SMD:C_1210_3225Metric"

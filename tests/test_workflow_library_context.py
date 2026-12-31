@@ -85,3 +85,51 @@ def test_build_command_receives_project_root_for_generated_schematic(tmp_path, m
     workflow._execute_stage(tmp_path, "build", {"board_width_mm": 20, "board_height_mm": 20}, [])
     command = observed["command"]
     assert command[command.index("--project-root") + 1] == str(tmp_path)
+
+
+def _build_command(tmp_path, monkeypatch, options):
+    output = tmp_path / "output"
+    output.mkdir(exist_ok=True)
+    (output / "design.kicad_sch").write_text("schematic fixture")
+    observed = {}
+
+    def fake_cli(stage, command, root, timeout):
+        observed["command"] = command
+        target = Path(command[command.index("--output") + 1])
+        target.write_text("native board fixture")
+        return {"status": "ok", "output_path": str(target)}
+
+    monkeypatch.setattr(workflow, "_cli", fake_cli)
+    workflow._execute_stage(tmp_path, "build", options, [])
+    command = observed["command"]
+    return float(command[command.index("--width") + 1]), float(command[command.index("--height") + 1])
+
+
+_OUTLINE_SPEC = (
+    "name: outline_fixture\n"
+    "pcb_constraints:\n"
+    "  - kind: placement\n"
+    "    target: board\n"
+    "    width_mm: 48\n"
+    "    height_mm: 31\n"
+)
+
+
+def test_build_uses_board_outline_from_pcb_constraints(tmp_path, monkeypatch):
+    (tmp_path / "design.yaml").write_text(_OUTLINE_SPEC)
+
+    assert _build_command(tmp_path, monkeypatch, {}) == (48.0, 31.0)
+
+
+def test_build_options_override_pcb_constraint_outline(tmp_path, monkeypatch):
+    (tmp_path / "design.yaml").write_text(_OUTLINE_SPEC)
+
+    assert _build_command(tmp_path, monkeypatch, {"board_width_mm": 60}) == (60.0, 31.0)
+
+
+def test_build_without_any_outline_still_requires_dimensions(tmp_path, monkeypatch):
+    (tmp_path / "design.yaml").write_text("name: no_outline\n")
+
+    with pytest.raises(workflow.WorkflowError) as excinfo:
+        _build_command(tmp_path, monkeypatch, {})
+    assert excinfo.value.code == "dimensions_required"

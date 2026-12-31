@@ -1976,6 +1976,11 @@ def _plan_power_flags(layouts: list[SheetLayout]) -> list[set[str]]:
     each sheet creates duplicate power-output pins.  A mapped ``power_out`` pin
     is already a real driver and must never receive a flag.  Remaining rails
     receive one flag on the first stable sheet with a non-output mapped pin.
+
+    Every mapped power pin is rendered as a power symbol whatever its net is
+    called, so a rail counts by that mapping as well as by its name.  An
+    isolated ground such as ``GND_ISO`` that only power-input pins sit on
+    would otherwise reach KiCad with no driver.
     """
     plans = [set() for _layout in layouts]
     required: set[str] = set()
@@ -1989,13 +1994,19 @@ def _plan_power_flags(layouts: list[SheetLayout]) -> list[set[str]]:
                 **placed.comp.pin_nets,
                 **placed.comp.power_pins,
             }.items():
-                if not net_name or not _is_power_net(net_name):
+                if not net_name:
                     continue
-                required.add(net_name)
                 pin_type = pin_types.get(pin_num, "")
                 if pin_type == "power_out":
+                    # A real driver settles the net even when another sheet
+                    # reaches it through a mapped power pin.
                     driven.add(net_name)
-                elif pin_num in placed.comp.power_pins and pin_type not in {"output", "power_out"}:
+                if not _is_power_net(net_name) and pin_num not in placed.comp.power_pins:
+                    continue
+                required.add(net_name)
+                if pin_type == "power_out":
+                    continue
+                if pin_num in placed.comp.power_pins and pin_type not in {"output", "power_out"}:
                     candidates.setdefault(net_name, []).append(sheet_index)
 
         for passive in layout.placed_passives:

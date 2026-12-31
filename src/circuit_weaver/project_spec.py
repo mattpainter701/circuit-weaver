@@ -48,6 +48,7 @@ from .component_db import (
     PinDef,
     PowerPin,
     PowerReq,
+    is_ground_net,
 )
 from .kicad_lib import KiCadLibrary
 from .subcircuits.base import BoundaryPort, SubcircuitRegistry, get_default_registry
@@ -473,6 +474,28 @@ def _pin_sort_key(pin_number: str) -> tuple[int, int, str]:
     return (2, 0, raw.upper())
 
 
+def _moved_ground_nets(original_ground_pins: dict[str, str], comp: ComponentDef) -> dict[str, str]:
+    """Return {old_ground: new_ground} for grounds whose pins all moved together.
+
+    A ground counts as moved only when every pin that carried it still exists
+    and now carries one single, different ground net. Partial or split moves
+    are ambiguous and leave support parts untouched.
+    """
+    current = {**comp.pin_nets, **comp.power_pins}
+    pins_by_ground: dict[str, list[str]] = {}
+    for pin, net in original_ground_pins.items():
+        pins_by_ground.setdefault(net, []).append(pin)
+    moved: dict[str, str] = {}
+    for old_ground, pins in pins_by_ground.items():
+        new_nets = {current.get(pin) for pin in pins}
+        if len(new_nets) != 1:
+            continue
+        new_ground = next(iter(new_nets))
+        if new_ground and new_ground != old_ground and is_ground_net(new_ground):
+            moved[old_ground] = new_ground
+    return moved
+
+
 def _apply_partial_pin_overrides(item: dict, comp: ComponentDef) -> None:
     """Sprint 41 — surgical overrides on top of registry defaults.
 
@@ -499,6 +522,9 @@ def _apply_partial_pin_overrides(item: dict, comp: ComponentDef) -> None:
     # declared boundary port for that net can be retired too.
     dropped_nets: set[str] = set()
     added_nets: set[str] = set()
+    original_ground_pins = {
+        pin: net for pin, net in {**comp.pin_nets, **comp.power_pins}.items() if is_ground_net(net)
+    }
 
     # Intentional no-connects
     raw_ncs = item.get("no_connects") or []
@@ -565,6 +591,34 @@ def _apply_partial_pin_overrides(item: dict, comp: ComponentDef) -> None:
         replacement = explicit_power_overrides.get(str(cap.pin).strip())
         if replacement:
             cap.net = replacement
+
+    # Support parts that return to a ground follow the part's own ground pins
+    # when the design moves all of them to another ground (for example an
+    # isolated domain), or when the design wires the part to exactly one
+    # ground. Otherwise a curated cap or strap would still return to the
+    # catalog's default ground and silently bridge the two domains.
+    moved = _moved_ground_nets(original_ground_pins, comp)
+    own_grounds = {net for net in {**comp.pin_nets, **comp.power_pins}.values() if is_ground_net(net)}
+    explicit_grounds = {
+        str(net).strip()
+        for key in ("pin_nets_extra", "power_pins_extra")
+        if isinstance(item.get(key), dict)
+        for net in item[key].values()
+        if is_ground_net(str(net).strip())
+    }
+    sole_ground = next(iter(own_grounds)) if len(own_grounds) == 1 and explicit_grounds else None
+
+    def _retarget(ground: str) -> str:
+        if ground in moved:
+            return moved[ground]
+        if sole_ground and is_ground_net(ground) and ground != sole_ground:
+            return sole_ground
+        return ground
+
+    for cap in comp.bypass_caps:
+        cap.gnd_net = _retarget(cap.gnd_net)
+    for strap in comp.straps:
+        strap.rail = _retarget(strap.rail)
 
     # A component-level rail requirement follows the user's remap only when
     # every pin assigned to that rail is moved together to the same net.
@@ -1026,6 +1080,7 @@ def resolve_project_spec(
             "components_db",
             "_source_path",
             "external_pullups",
+            "ground_bridges",
             "power_domains",
             "operating_cases",
         ):

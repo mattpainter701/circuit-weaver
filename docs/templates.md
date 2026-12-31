@@ -903,12 +903,15 @@ RS-485 half-duplex transceiver with failsafe bias and optional termination
 | `ic` | string |  | SP3485EN-L/TR | RS-485 transceiver IC MPN |
 | `ref` | string |  | U | Reference designator for the transceiver |
 | `vdd_net` | string |  | VDD_3P3 | Supply rail net name |
+| `gnd_net` | string |  | GND | Ground net of the transceiver's domain (decoupling and bias return here) |
+| `mode` | string |  | half_duplex | half_duplex, or receive_only: driver permanently disabled, receiver enabled, no bias or termination unless requested |
 | `txd_net` | string |  |  | TXD signal net from MCU (connects to DI) |
 | `rxd_net` | string |  |  | RXD signal net to MCU (connects to RO) |
-| `de_net` | string |  |  | Driver enable net (active high, shared with RE_N for half-duplex) |
+| `de_net` | string |  |  | Driver enable net (active high, shared with RE_N unless re_n_net is set) |
+| `re_n_net` | string |  |  | Receiver enable net (active low); defaults to de_net, or to gnd_net in receive_only mode |
 | `bus_net_prefix` | string |  | RS485 | Prefix for A/B bus nets |
 | `termination` | boolean |  | False | Enable 120R termination between A and B |
-| `failsafe_bias` | boolean |  | True | Enable failsafe bias resistors (A pull-up, B pull-down) |
+| `failsafe_bias` | boolean |  | True | Enable failsafe bias resistors (A pull-up, B pull-down); default False in receive_only |
 
 ### Example
 

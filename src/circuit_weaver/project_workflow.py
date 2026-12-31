@@ -847,6 +847,16 @@ def _execute_stage(
     if stage == "build":
         width = options.get("board_width_mm")
         height = options.get("board_height_mm")
+        if (width is None or height is None) and _project_has_spec(root):
+            # The design's own board outline (pcb_constraints) applies unless
+            # the caller's options override it.
+            from .placement_optimizer import board_dimensions_from_constraints
+
+            spec_width, spec_height = board_dimensions_from_constraints(
+                (dispatcher._load_spec_file(_spec_path(root)) or {}).get("pcb_constraints")
+            )
+            width = spec_width if width is None else width
+            height = spec_height if height is None else height
         if (
             isinstance(width, bool)
             or isinstance(height, bool)
@@ -856,7 +866,9 @@ def _execute_stage(
             or height <= 0
         ):
             raise WorkflowError(
-                "dimensions_required", "build requires explicit positive board_width_mm and board_height_mm"
+                "dimensions_required",
+                "build requires positive board_width_mm and board_height_mm, in the options or as a board "
+                "outline in the design's pcb_constraints",
             )
         sch = _root_schematic(root)
         attempt = _attempt_dir(root, stage)
