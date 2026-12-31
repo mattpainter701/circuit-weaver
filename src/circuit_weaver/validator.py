@@ -655,8 +655,9 @@ _EN_PIN_PATTERNS = re.compile(r"^(EN|ENABLE|ON|SHDN|SHDN_N|CE|CHIP_EN)$", re.IGN
 _I2C_SCL_PATTERN = re.compile(r"(?:^|_)(?:SCL\d*|I2C.*CLK)(?:$|_)", re.IGNORECASE)
 _I2C_SDA_PATTERN = re.compile(r"(?:^|_)(?:SDA\d*|I2C.*DAT)(?:$|_)", re.IGNORECASE)
 _SPI_CS_PATTERN = re.compile(r"(CS|CSN|CS_N|CSB|SS|SSN|NSS)", re.IGNORECASE)
-_UART_TX_PATTERN = re.compile(r"(TXD?|UART.*TX)", re.IGNORECASE)
-_UART_RX_PATTERN = re.compile(r"(RXD?|UART.*RX)", re.IGNORECASE)
+_UART_NON_UART_CONTEXT_PATTERN = re.compile(
+    r"(?:^|[^A-Z0-9])(?:CAN|RMII|MII|RGMII|SFP|ETHERNET)\d*(?:$|[^A-Z0-9])", re.IGNORECASE
+)
 _GROUND_PIN_NAME_PATTERN = re.compile(
     r"^(?:GND|AGND|DGND|PGND|GNDA|GNDD)(?:\d+|[_-].*)?$", re.IGNORECASE
 )
@@ -914,27 +915,105 @@ def _validate_bus_completeness(
                     )
                 )
 
-    # UART: check TX/RX are paired on the same bus prefix
-    tx_nets = {net for net in net_map if _UART_TX_PATTERN.search(net)}
-    for tx_net in sorted(tx_nets):
-        # Derive expected RX net name
-        rx_candidates = [
-            tx_net.replace("TX", "RX").replace("tx", "rx").replace("Tx", "Rx"),
-            tx_net.replace("TXD", "RXD").replace("txd", "rxd"),
-        ]
-        has_rx = any(rx in net_map for rx in rx_candidates)
-        if not has_rx:
-            comp_ref = net_map[tx_net][0][0] if net_map[tx_net] else "?"
-            issues.append(
-                _issue(
-                    _find_comp(components, comp_ref),
-                    "uart-unpaired",
-                    f"UART TX net '{tx_net}' has no matching RX net",
-                    severity="major",
-                )
+    # UART: use actual pin roles as evidence. Net-name substrings alone also
+    # match RMII, CAN, Ethernet, and SFP signals that are not UART interfaces.
+    tx_nets: dict[str, ComponentDef] = {}
+    rx_nets: set[str] = set()
+    unused_rx: dict[str, list[tuple[ComponentDef, str | None]]] = {}
+    for comp in components:
+        context = " ".join(filter(None, [
+            comp.category, comp.description, comp.value, comp.source_description,
+            comp.source_value, *comp.features,
+        ]))
+        mixed_protocol = bool(_UART_NON_UART_CONTEXT_PATTERN.search(context))
+        connected = {str(pin): str(net) for pin, net in comp.pin_nets.items() if net}
+        explicit_nc = {str(pin) for pin in comp.explicit_no_connects}
+        mapped = {str(number): role for role, number in comp.resolved_pin_roles().items()
+                  if role in {"txd", "rxd"}}
+        for pin in comp.pins:
+            number, name = str(pin.number), pin.name or ""
+            net = connected.get(number)
+            signal = f"{name} {net or ''}"
+            if _UART_NON_UART_CONTEXT_PATTERN.search(signal):
+                continue
+            if mixed_protocol and not re.search(r"U[S]?ART", signal, re.IGNORECASE):
+                continue
+            roles = _uart_pin_roles(name, {mapped.get(number, "")})
+            if "txd" in roles and net:
+                tx_nets.setdefault(net, comp)
+            if "rxd" in roles:
+                if net:
+                    rx_nets.add(net.casefold())
+                elif number in explicit_nc:
+                    channel = _uart_channel_index(name, "RX")
+                    for peer_net in set(connected.values()):
+                        unused_rx.setdefault(peer_net, []).append((comp, channel))
+
+    for tx_net, transmitter in sorted(tx_nets.items()):
+        rx_candidates = _uart_rx_net_candidates(tx_net)
+        if not rx_candidates or {candidate.casefold() for candidate in rx_candidates} & rx_nets:
+            continue
+        expected_channels = {_uart_channel_index(candidate, "RX") for candidate in rx_candidates}
+        # A no-connect elsewhere on the board, or on the transmitter alone,
+        # cannot declare this link one-way.
+        if any(peer is not transmitter and channel in expected_channels for peer, channel in unused_rx.get(tx_net, [])):
+            continue
+        issues.append(
+            _issue(
+                transmitter,
+                "uart-unpaired",
+                f"UART TX net '{tx_net}' has no matching RX net",
+                severity="major",
             )
+        )
 
     return issues
+
+
+def _uart_pin_roles(name: str, mapped_roles: set[str] | None = None) -> set[str]:
+    """Return UART TX/RX roles evidenced by exact pin-function tokens."""
+    roles = set(mapped_roles or ()) & {"txd", "rxd"}
+    # Slash-separated labels are common for multiplexed pins such as PD1/TXD.
+    for token in re.split(r"[/|,;\s]+", name.strip()):
+        normalized = token.strip().upper()
+        match = re.fullmatch(r"(?:US?ART\d*[_-]?)?(TXD?|RXD?)\d*", normalized)
+        if not match:
+            continue
+        function = match.group(1)
+        roles.add("txd" if function.startswith("TX") else "rxd")
+    return roles
+
+
+def _uart_channel_index(name: str, direction: str) -> str | None:
+    """Extract an explicit UART channel index when one is carried by a name."""
+    direction = direction.upper()
+    for token in re.split(r"[/|,;\s]+", name.strip().upper()):
+        uart_match = re.fullmatch(rf"US?ART(\d+)[_-]?(?:{direction}D?)\d*", token)
+        if uart_match:
+            return uart_match.group(1)
+        function_match = re.fullmatch(rf"{direction}D?(\d*)", token)
+        if function_match and function_match.group(1):
+            return function_match.group(1)
+    return None
+
+
+def _uart_rx_net_candidates(tx_net: str) -> set[str]:
+    """Derive distinct RX labels from the TX token, preserving channel suffixes."""
+    candidates: set[str] = set()
+
+    def replace_direction(match: re.Match[str]) -> str:
+        token, suffix = match.group(1), match.group(2)
+        replacement = "RXD" if token.upper().endswith("D") else "RX"
+        if token.islower():
+            replacement = replacement.lower()
+        elif token[:1].isupper() and token[1:].islower():
+            replacement = replacement.title()
+        return replacement + suffix
+
+    candidate = re.sub(r"(TXD?)(\d*)(?=$|[_ /.-])", replace_direction, tx_net, count=1, flags=re.IGNORECASE)
+    if candidate != tx_net:
+        candidates.add(candidate)
+    return candidates
 
 
 def _validate_inductor_selection(components: list[ComponentDef]) -> list[ValidationIssue]:

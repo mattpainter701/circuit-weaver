@@ -75,6 +75,7 @@ def export_gerbers_archive(
     kicad_cli: str | Path,
     expected_board_sha256: str,
     timeout: int = 300,
+    omit_dnp_paste: bool = False,
 ) -> dict[str, object]:
     """Export one immutable board snapshot and archive only this run's outputs.
 
@@ -111,12 +112,24 @@ def export_gerbers_archive(
 
         native_output = stage / "native-output"
         native_output.mkdir()
+        options: dict[str, list[str]] = {"gerbers": [], "drill": []}
+        if omit_dnp_paste:
+            from .pcb_preflight import preflight_pcb
+            from .preflight_cam import inspect_geometry, job_files, layer_names, plot_variant
+
+            try:
+                geometry = inspect_geometry(staged_board, stage, python=None, timeout=timeout)
+                options["gerbers"] = ["-l", layer_names(geometry["layers"])]
+                options["drill"] = ["--excellon-separate-th"]
+            except (OSError, ValueError) as exc:
+                raise GerberExportError(f"Cannot inspect native paste layers: {exc}") from exc
+
         for export_kind in ("gerbers", "drill"):
             try:
                 result = subprocess.run(
                     [
                         str(kicad_cli), "pcb", "export", export_kind,
-                        "-o", str(native_output), str(staged_board),
+                        "-o", str(native_output) + os.sep, *options[export_kind], str(staged_board),
                     ],
                     capture_output=True,
                     text=True,
@@ -133,6 +146,18 @@ def export_gerbers_archive(
 
         files = sorted(path for path in native_output.iterdir() if path.is_file())
         required_layers = _required_manufacturing_layers(files, native_output)
+        if omit_dnp_paste:
+            try:
+                roles = job_files(native_output, geometry)
+                plot_variant(Path(kicad_cli), staged_board, stage, geometry, roles, timeout=timeout)
+            except (OSError, ValueError) as exc:
+                raise GerberExportError(f"Cannot prepare private stencil variant: {exc}") from exc
+            review = preflight_pcb(staged_board, fabrication=native_output, kicad_cli=kicad_cli, timeout=timeout)
+            if not review["passed"]:
+                details = ", ".join(f["message"] for f in review["findings"][:3])
+                raise GerberExportError(f"Private stencil variant failed verification: {details}")
+            if staged_board.read_bytes() != board_bytes or source.read_bytes() != board_bytes:
+                raise GerberExportError("Board changed during stencil verification")
         archive_stage = stage / archive_name
         with zipfile.ZipFile(archive_stage, "w", compression=zipfile.ZIP_DEFLATED) as archive:
             for path in files:
@@ -167,4 +192,6 @@ def export_gerbers_archive(
         "zip": str(destination / archive_name),
         "files": [str(destination / path.name) for path in files],
         "file_count": len(files),
+        "omit_dnp_paste": omit_dnp_paste,
+        "dnp_openings_removed": geometry["dnp_paste_removed"] if omit_dnp_paste else 0,
     }

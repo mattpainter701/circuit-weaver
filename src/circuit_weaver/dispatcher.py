@@ -4161,6 +4161,12 @@ def main() -> None:
     audit_p.add_argument("--cpl", required=True, type=Path, help="Component placement CSV in millimetres")
     audit_p.add_argument("--hand-fit", type=Path, help="CSV of manually fitted references omitted from both files")
     audit_p.add_argument("--invert-y", action="store_true", help="Use positive-up Y relative to the auxiliary origin")
+    audit_p.add_argument("--check-values", action="store_true", help="Require literal PCB and BOM value agreement")
+
+    from .pcb_preflight import add_preflight_arguments
+
+    preflight_p = subparsers.add_parser("preflight-pcb", help="Reconcile PCB assembly, CAM files and layout limits")
+    add_preflight_arguments(preflight_p)
 
     jlcpcb_p = subparsers.add_parser("export-jlcpcb", help="Export JLCPCB BOM and CPL files for assembly ordering")
     jlcpcb_p.add_argument("spec", help="Design spec YAML file")
@@ -4174,6 +4180,9 @@ def main() -> None:
     )
 
     gerber_p = subparsers.add_parser("export-gerbers", help="Export Gerber and drill files from KiCad PCB")
+    gerber_p.add_argument(
+        "--omit-dnp-paste", action="store_true", help="Remove native DNP paste on a private copy and verify the export"
+    )
     gerber_p.add_argument("kicad_pcb", help="KiCad PCB file (.kicad_pcb)")
     gerber_p.add_argument("--output", "-o", required=True, help="Output directory for Gerber/drill files")
     gerber_p.add_argument(
@@ -4827,10 +4836,19 @@ def main() -> None:
     verify_p.add_argument("plan", help="Signed repair plan JSON")
     verify_p.add_argument("--output", "-o", help="Write the verification result JSON")
     args = parser.parse_args()
+    if args.command == "preflight-pcb":
+        from .pcb_preflight import run_preflight
+
+        report = run_preflight(args)
+        _print_json(report)
+        raise SystemExit(0 if report["passed"] else 1)
     if args.command == "audit-assembly":
         from .assembly_audit import audit_assembly
 
-        audit = audit_assembly(args.pcb, args.bom, args.cpl, hand_fit=args.hand_fit, invert_y=args.invert_y)
+        audit = audit_assembly(
+            args.pcb, args.bom, args.cpl, hand_fit=args.hand_fit, invert_y=args.invert_y,
+            check_values=args.check_values,
+        )
         _print_json(audit)
         raise SystemExit(0 if audit["passed"] else 1)
     if args.command in {
@@ -5496,6 +5514,7 @@ def _main_dispatch(args, log_workflow_step):  # noqa: C901  # large CLI dispatch
                 args.output,
                 kicad_cli=cli,
                 expected_board_sha256=board_sha256,
+                omit_dnp_paste=args.omit_dnp_paste,
             )
         except (GerberExportError, OSError) as exc:
             _print_json({"status": "error", "message": str(exc)})

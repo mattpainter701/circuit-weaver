@@ -319,6 +319,27 @@ def _workflow_json(value: Any, *, field: str, expected: type) -> Any:
     return decoded
 
 
+def _preflight_board_tool(
+    board_path: str, bom: str = "", cpl: str = "", hand_fit: str = "",
+    invert_y: bool = False, check_values: bool = False, fabrication: str = "",
+    drills: str = "", plan_json: str = "", strict: bool = False,
+) -> str:
+    from .board_review import parse_review_plan
+    from .pcb_preflight import preflight_pcb
+
+    try:
+        source = _absolute_workflow_path(board_path, "board_path")
+        paths = {"bom": bom, "cpl": cpl, "hand_fit": hand_fit, "fabrication": fabrication, "drills": drills}
+        report = preflight_pcb(
+            source, **{key: _absolute_workflow_path(path, key) for key, path in paths.items() if path},
+            plan=parse_review_plan(plan_json) if plan_json else None, strict=strict,
+            invert_y=invert_y, check_values=check_values,
+        )
+        return json.dumps(report)
+    except (OSError, ValueError, TypeError, RecursionError) as exc:
+        return _error_json("board_preflight_failed", str(exc))
+
+
 def _board_review_tool(board_path: str, plan_json: str = "{}") -> str:
     from .board_review import parse_review_plan, review_pcb
 
@@ -562,6 +583,19 @@ def _create_app() -> Any:
             return _as_mcp_tool_result(json.dumps(result, default=str))
         except (OSError, ValueError) as exc:
             return _as_mcp_tool_result(_error_json("library_access_failed", str(exc)))
+
+    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False))
+    async def preflight_board(
+        board_path: str, bom: str = "", cpl: str = "", hand_fit: str = "",
+        invert_y: bool = False, check_values: bool = False, fabrication: str = "",
+        drills: str = "", plan_json: str = "", strict: bool = False,
+    ) -> Any:
+        """Check PCB assembly, plots or layout limits. Use absolute paths and inspect passed."""
+        payload = await asyncio.to_thread(
+            _capture_tool_stdout, _preflight_board_tool, board_path, bom, cpl, hand_fit,
+            invert_y, check_values, fabrication, drills, plan_json, strict,
+        )
+        return _as_mcp_tool_result(payload)
 
     @mcp.tool()
     async def review_board(board_path: str, plan_json: str = "{}") -> Any:
