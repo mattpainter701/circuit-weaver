@@ -4155,6 +4155,13 @@ def main() -> None:
     )
     resolve_symbol_p.add_argument("--json", dest="json_output", action="store_true", help="Machine-readable output")
 
+    audit_p = subparsers.add_parser("audit-assembly", help="Compare a machine BOM and placement CSV with a PCB")
+    audit_p.add_argument("pcb", type=Path, help="Electrical .kicad_pcb")
+    audit_p.add_argument("--bom", required=True, type=Path, help="Grouped machine-assembly BOM CSV")
+    audit_p.add_argument("--cpl", required=True, type=Path, help="Component placement CSV in millimetres")
+    audit_p.add_argument("--hand-fit", type=Path, help="CSV of manually fitted references omitted from both files")
+    audit_p.add_argument("--invert-y", action="store_true", help="Use positive-up Y relative to the auxiliary origin")
+
     jlcpcb_p = subparsers.add_parser("export-jlcpcb", help="Export JLCPCB BOM and CPL files for assembly ordering")
     jlcpcb_p.add_argument("spec", help="Design spec YAML file")
     jlcpcb_p.add_argument("--output", "-o", required=True, help="Output directory for BOM/CPL files")
@@ -4820,6 +4827,12 @@ def main() -> None:
     verify_p.add_argument("plan", help="Signed repair plan JSON")
     verify_p.add_argument("--output", "-o", help="Write the verification result JSON")
     args = parser.parse_args()
+    if args.command == "audit-assembly":
+        from .assembly_audit import audit_assembly
+
+        audit = audit_assembly(args.pcb, args.bom, args.cpl, hand_fit=args.hand_fit, invert_y=args.invert_y)
+        _print_json(audit)
+        raise SystemExit(0 if audit["passed"] else 1)
     if args.command in {
         "start", "open", "adopt", "workflow", "runtime-info",
         "library-access", "library-bundle", "review-pcb", "silicon",
