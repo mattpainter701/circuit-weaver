@@ -182,6 +182,13 @@ CAPABILITIES: Final[tuple[CapabilityRecord, ...]] = (
         since_version="0.38.0",
         **_NON_DESIGN,
     ),
+    _record(
+        "audit-assembly",
+        "audit-assembly",
+        maturity="review_only",
+        python="circuit_weaver.assembly_audit:audit_assembly",
+        since_version="unreleased",
+    ),
     _record("export-jlcpcb", "export-jlcpcb", maturity="review_only", skill="circuit-weaver"),
     _record("export-gerbers", "export-gerbers", maturity="review_only", skill="circuit-weaver"),
     _record("cost-bom", "cost-bom", maturity="experimental", skill="circuit-weaver"),
