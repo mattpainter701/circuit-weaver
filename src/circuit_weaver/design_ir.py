@@ -583,6 +583,11 @@ def design_ir_to_spec(ir: DesignIR) -> dict[str, Any]:
                 item["params"] = copy.deepcopy(block.params)
         else:
             item["ic"] = block.ic
+            # Component blocks keep their pin overrides (pin_nets_extra,
+            # power_pins_extra, no_connects, ...) in params; without them the
+            # canonical spec re-resolved every override pin as unconnected.
+            if block.params:
+                item["params"] = copy.deepcopy(block.params)
         if block.value:
             item["value"] = block.value
         if block.description:

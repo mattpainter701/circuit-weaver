@@ -206,6 +206,9 @@ class ComponentPlacement:
     locked: bool = False
     constraint_locked: bool = False
     edge_constrained: bool = False
+    # Side of the board this footprint is designed to touch (card-edge
+    # fingers, edge-launch connectors). Only that side waives edge clearance.
+    flush_edge: str = ""
     rotation_locked: bool = False
     geometry_status: str = "estimated"
     net_pad_offsets: dict[str, list[tuple[float, float]]] | None = None
@@ -238,6 +241,7 @@ class _ConstraintPlan:
     board_dimension_source: str = "default"
     fixed: dict[str, dict[str, Any]] = field(default_factory=dict)
     edges: dict[str, dict[str, Any]] = field(default_factory=dict)
+    flush: dict[str, str] = field(default_factory=dict)
     affinities: list[dict[str, Any]] = field(default_factory=list)
     keepouts: list[dict[str, Any]] = field(default_factory=list)
     applied: list[dict[str, Any]] = field(default_factory=list)
@@ -552,6 +556,20 @@ def _build_constraint_plan(
             continue
 
         description = str(raw.get("constraint") or raw.get("description") or "")
+        if "flush_edge" in raw:
+            flush_edge = str(raw.get("flush_edge") or "").strip().lower()
+            if flush_edge not in _EDGES:
+                plan.unsupported.append(
+                    {
+                        "index": index,
+                        "kind": kind,
+                        "target": target,
+                        "reason": "flush_edge must be one of left, right, top or bottom.",
+                    }
+                )
+                continue
+            plan.flush[target] = flush_edge
+            plan.applied.append({"kind": "flush_edge", "target": target, "edge": flush_edge})
         x, y = _position_values(raw)
         rotation = _finite_number(raw.get("rotation"))
         layer = str(raw.get("layer") or "front").lower()
@@ -1066,14 +1084,16 @@ def _init_placements(
         effective_w, effective_h = _rotated_dimensions(w, h, rotation)
         if edge_constraint:
             edge = edge_constraint["edge"]
+            flush = (constraint_plan.flush if constraint_plan else {}).get(comp.source_ref) == edge
+            edge_margin = 0.0 if flush else config.edge_clearance_mm
             if edge == "left":
-                x = config.edge_clearance_mm + effective_w / 2
+                x = edge_margin + effective_w / 2
             elif edge == "right":
-                x = config.board_width_mm - config.edge_clearance_mm - effective_w / 2
+                x = config.board_width_mm - edge_margin - effective_w / 2
             elif edge == "top":
-                y = config.edge_clearance_mm + effective_h / 2
+                y = edge_margin + effective_h / 2
             elif edge == "bottom":
-                y = config.board_height_mm - config.edge_clearance_mm - effective_h / 2
+                y = config.board_height_mm - edge_margin - effective_h / 2
         if fixed:
             x = float(fixed["x_mm"])
             y = float(fixed["y_mm"])
@@ -1108,6 +1128,7 @@ def _init_placements(
             locked=bool(fixed),
             constraint_locked=bool(fixed),
             edge_constrained=bool(edge_constraint),
+            flush_edge=(constraint_plan.flush.get(comp.source_ref, "") if constraint_plan is not None else ""),
             rotation_locked=bool(edge_constraint and "rotation" in edge_constraint and not fixed),
             net_pad_offsets=getattr(comp, "placement_pad_offsets", None),
             pin_offsets=getattr(comp, "placement_pin_offsets", None),
@@ -2417,13 +2438,14 @@ def _cost_reference_label_space(placements: list[ComponentPlacement], config: Pl
 
 def _distance_to_edge(placement: ComponentPlacement, edge: str, config: PlacementConfig) -> float:
     width, height = _effective_dimensions(placement)
+    margin = _edge_margin(placement, edge, config)
     if edge == "left":
-        return placement.x - width / 2 - config.edge_clearance_mm
+        return placement.x - width / 2 - margin
     if edge == "right":
-        return config.board_width_mm - config.edge_clearance_mm - (placement.x + width / 2)
+        return config.board_width_mm - margin - (placement.x + width / 2)
     if edge == "top":
-        return placement.y - height / 2 - config.edge_clearance_mm
-    return config.board_height_mm - config.edge_clearance_mm - (placement.y + height / 2)
+        return placement.y - height / 2 - margin
+    return config.board_height_mm - margin - (placement.y + height / 2)
 
 
 def _cost_supplied_constraints(
@@ -2552,12 +2574,18 @@ def _perturb(
             p.rotation = rng.choice([0, 90, 180, 270])
 
     # Clamp to board using the rotated footprint extent.
-    margin = config.edge_clearance_mm
     width, height = _effective_dimensions(p)
-    p.x = max(margin + width / 2, min(p.x, config.board_width_mm - margin - width / 2))
-    p.y = max(margin + height / 2, min(p.y, config.board_height_mm - margin - height / 2))
+    p.x = max(_edge_margin(p, "left", config) + width / 2,
+              min(p.x, config.board_width_mm - _edge_margin(p, "right", config) - width / 2))
+    p.y = max(_edge_margin(p, "top", config) + height / 2,
+              min(p.y, config.board_height_mm - _edge_margin(p, "bottom", config) - height / 2))
 
     return new
+
+
+def _edge_margin(placement: ComponentPlacement, side: str, config: PlacementConfig) -> float:
+    """Edge clearance for one side; zero only on a declared flush edge."""
+    return 0.0 if placement.flush_edge == side else config.edge_clearance_mm
 
 
 def _inside_board(
@@ -2566,12 +2594,11 @@ def _inside_board(
     constraint_plan: _ConstraintPlan | None = None,
 ) -> bool:
     width, height = _effective_dimensions(placement)
-    margin = config.edge_clearance_mm
     inside = (
-        placement.x - width / 2 >= margin
-        and placement.x + width / 2 <= config.board_width_mm - margin
-        and placement.y - height / 2 >= margin
-        and placement.y + height / 2 <= config.board_height_mm - margin
+        placement.x - width / 2 >= _edge_margin(placement, "left", config)
+        and placement.x + width / 2 <= config.board_width_mm - _edge_margin(placement, "right", config)
+        and placement.y - height / 2 >= _edge_margin(placement, "top", config)
+        and placement.y + height / 2 <= config.board_height_mm - _edge_margin(placement, "bottom", config)
     )
     return inside and not any(
         _intersects_keepout(placement, keepout) for keepout in (constraint_plan.keepouts if constraint_plan else [])
