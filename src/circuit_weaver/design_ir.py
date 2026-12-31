@@ -393,7 +393,9 @@ def _normalize_block(raw: dict[str, Any], *, default_section: str, index: int) -
     kind = str(raw.get("kind", "") or ("template" if raw.get("type") else "component")).strip()
     section = str(raw.get("section", default_section)).strip() or default_section
     template_type = str(raw.get("template_type") or raw.get("type") or "").strip()
-    ic = str(raw.get("ic") or raw.get("mpn") or "").strip()
+    ic = str(raw.get("ic") or "").strip()
+    mpn = str(raw.get("mpn") or "").strip()
+    part_value = str(raw.get("value", "")).strip()
     block_id = str(raw.get("id", "")).strip()
     ref = str(raw.get("ref", "")).strip()
     params = copy.deepcopy(raw.get("params") or {})
@@ -407,6 +409,7 @@ def _normalize_block(raw: dict[str, Any], *, default_section: str, index: int) -
         # pinout_verified). Stash any of these in params so they round-
         # trip through the canonical IR and reach _resolve_component.
         _COMPONENT_PIN_OVERRIDES = (
+            "footprint",
             "pin_map",
             "pin_nets_extra",
             "power_pins_extra",
@@ -425,6 +428,19 @@ def _normalize_block(raw: dict[str, Any], *, default_section: str, index: int) -
         for key in _COMPONENT_PIN_OVERRIDES:
             if key in raw and key not in params:
                 params[key] = copy.deepcopy(raw[key])
+    if mpn and not ic:
+        from .component_db import _infer_passive_type
+
+        # A purchasing choice on a bare passive must not select its schematic symbol.
+        inferred = (
+            kind == "component"
+            and section.casefold() == "passives"
+            and ref
+            and part_value
+            and _infer_passive_type(ref, part_value, str(params.get("footprint") or ""))
+        )
+        if not inferred:
+            ic = mpn
     interfaces = [
         _normalize_interface_dict(iface, block_id=block_id or ref) for iface in raw.get("interfaces", []) or []
     ]
@@ -448,9 +464,9 @@ def _normalize_block(raw: dict[str, Any], *, default_section: str, index: int) -
         template_type=template_type,
         ic=ic,
         params=params,
-        value=str(raw.get("value", "")).strip(),
+        value=part_value,
         description=str(raw.get("description", "")).strip(),
-        mpn=str(raw.get("mpn", "")).strip(),
+        mpn=mpn,
         required_support=copy.deepcopy(raw.get("required_support") or {}),
         part_bindings=copy.deepcopy(raw.get("part_bindings") or {}),
         presentation_group=str(raw.get("presentation_group", "")).strip(),

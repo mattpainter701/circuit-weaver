@@ -52,6 +52,31 @@ def test_harvest_specs_writes_index_json(tmp_path):
     assert index["parts"]["AP62300"]["datasheet_url"] == "https://example.com/ap62300.pdf"
 
 
+def test_harvest_specs_groups_inferred_passives_by_selected_part(tmp_path):
+    from circuit_weaver.spec_harvester import harvest_specs
+
+    spec = {
+        "project": "passive-parts",
+        "digital": [],
+        "passives": [
+            {"ref": "R1", "value": "1k", "mpn": "PART-A"},
+            {"ref": "R2", "value": "1k", "mpn": "PART-B", "footprint": "Resistor_SMD:R_1206_3216Metric"},
+            {"ref": "R3", "value": "1k", "mpn": "PART-A"},
+        ],
+    }
+    with patch("circuit_weaver.spec_harvester.PartsLookup") as lookup:
+        lookup.return_value.lookup.return_value = {}
+        result = harvest_specs(spec, output_dir=tmp_path, skip_download=True, delay=0)
+
+    assert result["status"] == "ok"
+    assert sorted(call.args[0] for call in lookup.return_value.lookup.call_args_list) == ["PART-A", "PART-B"]
+    index = json.loads((tmp_path / "datasheets" / "index.json").read_text(encoding="utf-8"))
+    assert {mpn: part["references"] for mpn, part in index["parts"].items()} == {
+        "PART-A": ["R1", "R3"],
+        "PART-B": ["R2"],
+    }
+
+
 def test_harvest_specs_extracts_ic_thermal(tmp_path):
     from circuit_weaver.spec_harvester import harvest_specs
 
